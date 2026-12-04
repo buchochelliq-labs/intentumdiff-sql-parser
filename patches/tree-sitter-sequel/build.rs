@@ -8,6 +8,11 @@ fn main() {
         return;
     }
 
+    // cc's rerun-if-env-changed lines switch off cargo's default "any file changed" check,
+    // so name the C sources or a regenerated parser.c would never be recompiled natively.
+    println!("cargo:rerun-if-changed=src/parser.c");
+    println!("cargo:rerun-if-changed=src/scanner.c");
+
     let mut cfg = cc::Build::new();
     cfg
         .include("src");

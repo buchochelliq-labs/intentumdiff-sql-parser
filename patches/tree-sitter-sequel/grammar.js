@@ -165,6 +165,9 @@ module.exports = grammar({
     keyword_no: _ => make_keyword("no"),
     keyword_data: _ => make_keyword("data"),
     keyword_type: _ => make_keyword("type"),
+    // IntentumDiff patch: CREATE DOMAIN / CREATE OPERATOR (see patches/README.md).
+    keyword_domain: _ => make_keyword("domain"),
+    keyword_operator: _ => make_keyword("operator"),
     keyword_rename: _ => make_keyword("rename"),
     keyword_to: _ => make_keyword("to"),
     keyword_database: _ => make_keyword("database"),
@@ -981,6 +984,8 @@ module.exports = grammar({
         $.create_index,
         $.create_function,
         $.create_type,
+        $.create_domain,
+        $.create_operator,
         $.create_database,
         $.create_role,
         $.create_sequence,
@@ -1642,6 +1647,62 @@ module.exports = grammar({
               ),
             ),
           ),
+        ),
+      ),
+    ),
+
+    // IntentumDiff patch: PostgreSQL CREATE DOMAIN.
+    create_domain: $ => seq(
+      $.keyword_create,
+      $.keyword_domain,
+      $.object_reference,
+      optional($.keyword_as),
+      field('type', $._type),
+      repeat($._domain_constraint),
+    ),
+
+    _domain_constraint: $ => choice(
+      seq($.keyword_collate, $.identifier),
+      $._default_expression,
+      seq(
+        optional(seq($.keyword_constraint, $.identifier)),
+        choice(
+          $.keyword_null,
+          $._not_null,
+          seq($.keyword_check, wrapped_in_parenthesis($._expression)),
+        ),
+      ),
+    ),
+
+    // IntentumDiff patch: PostgreSQL CREATE OPERATOR.
+    create_operator: $ => seq(
+      $.keyword_create,
+      $.keyword_operator,
+      $._operator_name,
+      paren_list($.operator_setting, true),
+    ),
+
+    _operator_name: $ => choice(
+      field('name', alias($._operator_symbol, $.identifier)),
+      seq(
+        field('schema', $.identifier),
+        '.',
+        field('name', alias($._operator_symbol, $.identifier)),
+      ),
+    ),
+
+    _operator_symbol: _ => token(/[+\-*/<>=~!@#%^&|?]+/),
+
+    operator_setting: $ => seq(
+      field('name', $.identifier),
+      optional(
+        seq(
+          '=',
+          field('value', choice(
+            $._type,
+            $._operator_name,
+            seq($.keyword_operator, '(', $._operator_name, ')'),
+          )),
         ),
       ),
     ),
@@ -3143,7 +3204,9 @@ module.exports = grammar({
         ),
       ),
       optional($.where),
-      optional($.group_by),
+      // IntentumDiff patch: HAVING is also valid without GROUP BY. Without this the
+      // keyword was lexed as a table alias and the predicate fell into error recovery.
+      optional(choice($.group_by, $._having)),
       optional($.window_clause),
       optional($.order_by),
       optional($.limit),
