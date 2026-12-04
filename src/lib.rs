@@ -267,7 +267,10 @@ mod tests {
             let cst = parse_cst(source);
             assert!(
                 !cst.walk().any(|node| node.node_type == "relation"
-                    && node.children.iter().any(|c| c.text.as_deref() == Some("HAVING"))),
+                    && node
+                        .children
+                        .iter()
+                        .any(|c| c.text.as_deref() == Some("HAVING"))),
                 "HAVING is not an alias: {source}"
             );
             assert!(
