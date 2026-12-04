@@ -205,6 +205,90 @@ mod tests {
         assert_eq!(old["structural_hash"], new["structural_hash"]);
     }
 
+    fn top_level_statement_types(source: &str) -> Vec<String> {
+        parse_cst(source)
+            .children
+            .iter()
+            .map(|statement| {
+                assert_eq!(statement.node_type, "statement", "{source}");
+                statement.children[0].node_type.clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn create_domain_and_create_operator_are_statements() {
+        // sql-parser#6: these fell into error recovery, and an ERROR holding only keywords
+        // has no semantic descendants, so the statement vanished from the tree.
+        let source = "CREATE DOMAIN d AS text;\n\
+            CREATE DOMAIN arrdomain AS int[];\n\
+            CREATE DOMAIN posint integer CONSTRAINT pos CHECK (VALUE > 0) NOT NULL DEFAULT 1;\n\
+            CREATE OPERATOR = (procedure = inline_eq, leftarg = foodomain, rightarg = foodomain);\n\
+            CREATE OPERATOR s.=== (LEFTARG = box, RIGHTARG = int[], FUNCTION = f, \
+            COMMUTATOR = ===, NEGATOR = OPERATOR(s.!==), HASHES, MERGES);\n\
+            SELECT 1;";
+        assert_eq!(
+            top_level_statement_types(source),
+            [
+                "create_domain",
+                "create_domain",
+                "create_domain",
+                "create_operator",
+                "create_operator",
+                "select",
+            ]
+        );
+        let tree = semantic_tree(source);
+        assert_eq!(tree["children"].as_array().map(Vec::len), Some(6));
+
+        let old = semantic_tree("CREATE DOMAIN d AS text; SELECT 1;");
+        let new = semantic_tree("CREATE DOMAIN d AS int; SELECT 1;");
+        assert_eq!(old["children"].as_array().map(Vec::len), Some(2));
+        assert_ne!(
+            old["children"][0]["structural_hash"], new["children"][0]["structural_hash"],
+            "the domain's base type is part of its statement"
+        );
+        let old = semantic_tree("CREATE OPERATOR = (procedure = f, leftarg = a, rightarg = a);");
+        let new = semantic_tree("CREATE OPERATOR = (procedure = g, leftarg = a, rightarg = a);");
+        assert_ne!(old["structural_hash"], new["structural_hash"]);
+    }
+
+    #[test]
+    fn having_without_group_by_is_a_having_clause() {
+        // sql-parser#7: HAVING was only valid after GROUP BY, so it was lexed as a table
+        // alias and the predicate went to error recovery (the fuel blow-up).
+        for source in [
+            "SELECT a FROM t HAVING a;",
+            "SELECT a FROM t AS x HAVING a;",
+            "SELECT 1 AS one FROM test_having WHERE 1/a = 1 HAVING 1 < 2;",
+            "SELECT min(a), max(a) FROM test_having HAVING min(a) = max(a) ORDER BY 1;",
+            "SELECT c, max(a) FROM t GROUP BY c HAVING count(*) > 2 OR min(a) = max(a);",
+        ] {
+            let cst = parse_cst(source);
+            assert!(
+                !cst.walk().any(|node| node.node_type == "relation"
+                    && node
+                        .children
+                        .iter()
+                        .any(|c| c.text.as_deref() == Some("HAVING"))),
+                "HAVING is not an alias: {source}"
+            );
+            assert!(
+                cst.walk().any(|node| node.node_type == "keyword_having"),
+                "{source}"
+            );
+        }
+
+        let repeated = "SELECT a FROM t HAVING a;\n".repeat(40);
+        parse_cst(&repeated); // no error recovery anywhere
+        let tree = semantic_tree(&repeated);
+        assert_eq!(tree["children"].as_array().map(Vec::len), Some(40));
+
+        let old = semantic_tree("SELECT a FROM t HAVING a;");
+        let new = semantic_tree("SELECT a FROM t HAVING b;");
+        assert_ne!(old["structural_hash"], new["structural_hash"]);
+    }
+
     #[test]
     fn grammar_id_nonempty() {
         assert!(!SqlParser::grammar_id().is_empty());
