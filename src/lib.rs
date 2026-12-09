@@ -74,6 +74,25 @@ fn process_impl(source: &str) -> String {
         Some(tree) => tree,
         None => return r#"{"error":"Parse failed"}"#.to_string(),
     };
+    if source.trim().is_empty() {
+        // Empty or whitespace-only input is the grammar's root with no children, not the
+        // library's "Empty SQL semantic tree" error: the SDK conformance suite requires a tree.
+        let root = tree.root_node();
+        let (start, end) = (root.start_position(), root.end_position());
+        let node = intentumdiff_plugin_sdk::tree::SemanticNodeBuilder::new(
+            "0",
+            root.kind(),
+            root.kind(),
+            start.row as u32,
+            start.column as u32,
+            end.row as u32,
+            end.column as u32,
+            "",
+        )
+        .build();
+        return serde_json::to_string(&node)
+            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string());
+    }
     let root = node_to_cst(tree.root_node(), source.as_bytes());
     match serde_json::to_string(&root) {
         Ok(cst_json) => sql_parser_lib::process_impl(&cst_json),
@@ -134,6 +153,33 @@ export!(SqlParser);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn compliance_process(source: &str) -> String {
+        SqlParser::process(source.to_string(), "sql".to_string(), String::new())
+    }
+
+    fn compliance_detect(filename: &str, content: &str) -> String {
+        SqlParser::detect_language(filename.to_string(), content.to_string())
+    }
+
+    intentumdiff_plugin_sdk::plugin_compliance_tests! {
+        process: compliance_process,
+        detect_fn: compliance_detect,
+        detect_cases: [
+            ("example.sql", "", "sql"),
+            ("example.ddl", "", "sql"),
+            ("example.dml", "", "sql"),
+            ("notes.unrecognised-extension", "", ""),
+        ],
+        grammar_id: "sql",
+        language_ids: ["sql"],
+        samples: [
+            &SqlParser::example("sql".to_string()).old,
+            &SqlParser::example("sql".to_string()).new,
+        ],
+        exported_grammar_id: SqlParser::grammar_id,
+        exported_language_ids: SqlParser::language_ids,
+    }
     use crate::exports::intentdiff::plugin::parser::Guest;
     use intentumdiff_plugin_sdk::testing as t;
 
