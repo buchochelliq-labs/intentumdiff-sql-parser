@@ -40,10 +40,16 @@ fn language_info_for(ids: Vec<String>) -> Vec<LanguageInfoRecord> {
 struct SqlParser;
 
 fn node_to_cst(node: tree_sitter::Node<'_>, source: &[u8]) -> CstNode {
-    let children: Vec<CstNode> = (0..node.named_child_count())
-        .filter_map(|i| node.named_child(i))
-        .map(|child| node_to_cst(child, source))
-        .collect();
+    // A clause word used as a name (`FROM t pivot`) is an identifier holding a keyword. It is
+    // a leaf like any other identifier, so that it keeps its own text as its label.
+    let children: Vec<CstNode> = if node.kind() == "identifier" {
+        Vec::new()
+    } else {
+        (0..node.named_child_count())
+            .filter_map(|i| node.named_child(i))
+            .map(|child| node_to_cst(child, source))
+            .collect()
+    };
 
     let text = if children.is_empty() {
         // Semantic hashes must include the complete leaf, including long literal tails.
@@ -94,9 +100,12 @@ fn process_impl(source: &str) -> String {
             .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string());
     }
     let root = node_to_cst(tree.root_node(), source.as_bytes());
-    match serde_json::to_string(&root) {
-        Ok(cst_json) => sql_parser_lib::process_impl(&cst_json),
-        Err(e) => format!(r#"{{"error":"CST serialisation failed: {}"}}"#, e),
+    // The same steps as `sql_parser_lib::process_impl`, without writing the whole tree out as
+    // JSON and reading it back: that was a large share of the work allowed for one file.
+    match sql_parser_lib::convert(&root, "0", &mut std::collections::HashMap::new()) {
+        Some(tree) => serde_json::to_string(&tree)
+            .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()),
+        None => r#"{"error":"Empty SQL semantic tree"}"#.to_string(),
     }
 }
 
@@ -333,6 +342,211 @@ mod tests {
         let old = semantic_tree("SELECT a FROM t HAVING a;");
         let new = semantic_tree("SELECT a FROM t HAVING b;");
         assert_ne!(old["structural_hash"], new["structural_hash"]);
+    }
+
+    /// (what it covers, old, new, the node kind that must hold the change).
+    ///
+    /// Statements marked `spark` are adapted from Apache Spark 4.0.0's sql-tests (Apache-2.0),
+    /// those marked `sqlglot` from sqlglot's dialect tests (MIT). The others are our own.
+    const WAREHOUSE_EDITS: &[(&str, &str, &str, &str)] = &[
+        // spark: pivot.sql, unpivot.sql, selectExcept.sql, pipe-operators.sql
+        (
+            "PIVOT aggregate",
+            "SELECT * FROM courseSales PIVOT (sum(earnings) FOR year IN (2012, 2013));",
+            "SELECT * FROM courseSales PIVOT (max(earnings) FOR year IN (2012, 2013));",
+            "pivot",
+        ),
+        (
+            "PIVOT value",
+            "SELECT * FROM (SELECT y, c, e FROM s) PIVOT (sum(e) s, avg(e) a FOR y IN (2012 as firstYear, 2013 secondYear));",
+            "SELECT * FROM (SELECT y, c, e FROM s) PIVOT (sum(e) s, avg(e) a FOR y IN (2012 as firstYear, 2014 secondYear));",
+            "pivot",
+        ),
+        (
+            "UNPIVOT",
+            "SELECT * FROM t UNPIVOT INCLUDE NULLS (v FOR n IN (a, b AS x)) AS u;",
+            "SELECT * FROM t UNPIVOT EXCLUDE NULLS (v FOR n IN (a, b AS x)) AS u;",
+            "unpivot",
+        ),
+        (
+            "EXCEPT columns",
+            "SELECT * EXCEPT (data.s2.f2, name) FROM tbl_view;",
+            "SELECT * EXCEPT (data.s2.f3, name) FROM tbl_view;",
+            "except_columns",
+        ),
+        (
+            "pipe WHERE",
+            "FROM t |> WHERE x > 1 |> SELECT x, y;",
+            "FROM t |> WHERE x > 2 |> SELECT x, y;",
+            "pipe_operator",
+        ),
+        (
+            "pipe AGGREGATE",
+            "TABLE t |> AGGREGATE sum(x) AS s GROUP BY y AS k |> ORDER BY s;",
+            "TABLE t |> AGGREGATE sum(x) AS s GROUP BY z AS k |> ORDER BY s;",
+            "pipe_operator",
+        ),
+        (
+            "TABLESAMPLE",
+            "SELECT * FROM t TABLESAMPLE (10 PERCENT) REPEATABLE (0) AS s;",
+            "SELECT * FROM t TABLESAMPLE (20 PERCENT) REPEATABLE (0) AS s;",
+            "tablesample",
+        ),
+        // sqlglot: test_databricks.py, test_snowflake.py, test_spark.py
+        (
+            "OPTIMIZE",
+            "OPTIMIZE t WHERE (partition_id = 1 OR partition_id = 2) ZORDER BY (id, `event type`);",
+            "OPTIMIZE t WHERE (partition_id = 1 OR partition_id = 2) ZORDER BY (id, `event kind`);",
+            "zorder_by",
+        ),
+        (
+            "COPY INTO, Databricks",
+            "COPY INTO target FROM `s3://link` FILEFORMAT = AVRO FILES = ('file1', 'file2') COPY_OPTIONS ('mergeSchema'='true');",
+            "COPY INTO target FROM `s3://link` FILEFORMAT = JSON FILES = ('file1', 'file2') COPY_OPTIONS ('mergeSchema'='true');",
+            "copy_option",
+        ),
+        (
+            "COPY INTO, Snowflake",
+            "COPY INTO my_table FROM @db.sch.stage/path/ FILE_FORMAT = (TYPE=CSV NULL_IF=('a', 'b') SKIP_HEADER=1) ON_ERROR = CONTINUE;",
+            "COPY INTO my_table FROM @db.sch.stage/path/ FILE_FORMAT = (TYPE=CSV NULL_IF=('a', 'b') SKIP_HEADER=2) ON_ERROR = CONTINUE;",
+            "copy_option",
+        ),
+        (
+            "QUALIFY",
+            "SELECT i, p, o FROM qt QUALIFY ROW_NUMBER() OVER (PARTITION BY p ORDER BY o) = 1;",
+            "SELECT i, p, o FROM qt QUALIFY ROW_NUMBER() OVER (PARTITION BY p ORDER BY o DESC) = 1;",
+            "qualify",
+        ),
+        // Ours
+        (
+            "Delta table properties",
+            "CREATE OR REPLACE TABLE t (id INT, d DATE) USING DELTA PARTITIONED BY (d) TBLPROPERTIES ('a' = '1', delta.x = true);",
+            "CREATE OR REPLACE TABLE t (id INT, d DATE) USING DELTA PARTITIONED BY (d) TBLPROPERTIES ('a' = '2', delta.x = true);",
+            "table_property",
+        ),
+        (
+            "CLUSTER BY",
+            "CREATE TABLE t (id INT, d DATE) CLUSTER BY (id);",
+            "CREATE TABLE t (id INT, d DATE) CLUSTER BY (d);",
+            "cluster_by",
+        ),
+        (
+            "path with a cast",
+            "SELECT raw:a.b[1]::int FROM t;",
+            "SELECT raw:a.b[2]::int FROM t;",
+            "path_access",
+        ),
+        (
+            "VERSION AS OF",
+            "SELECT * FROM t VERSION AS OF 1 AS v JOIN u ON v.a = u.a;",
+            "SELECT * FROM t VERSION AS OF 2 AS v JOIN u ON v.a = u.a;",
+            "time_travel",
+        ),
+        (
+            "TIMESTAMP AS OF",
+            "SELECT * FROM t TIMESTAMP AS OF date_sub(current_date(), 1);",
+            "SELECT * FROM t TIMESTAMP AS OF date_sub(current_date(), 2);",
+            "time_travel",
+        ),
+        (
+            "NULLS LAST without a direction",
+            "SELECT a FROM t ORDER BY a NULLS LAST;",
+            "SELECT a FROM t ORDER BY a NULLS FIRST;",
+            "order_target",
+        ),
+        (
+            "REPLACE columns",
+            "SELECT * REPLACE (a + 1 AS a) FROM t;",
+            "SELECT * REPLACE (a + 2 AS a) FROM t;",
+            "replace_columns",
+        ),
+    ];
+
+    /// Hash of every node of `kind`, in order.
+    fn hashes_of(tree: &serde_json::Value, kind: &str, out: &mut Vec<String>) {
+        if tree["node_type"] == kind {
+            out.push(
+                tree["structural_hash"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        for child in tree["children"].as_array().into_iter().flatten() {
+            hashes_of(child, kind, out);
+        }
+    }
+
+    #[test]
+    fn warehouse_statements_parse_and_place_the_change() {
+        for (what, old, new, kind) in WAREHOUSE_EDITS {
+            parse_cst(old);
+            parse_cst(new);
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            hashes_of(&semantic_tree(old), kind, &mut before);
+            hashes_of(&semantic_tree(new), kind, &mut after);
+            assert!(!before.is_empty(), "{what}: no {kind}");
+            assert_eq!(before.len(), after.len(), "{what}");
+            assert_ne!(before, after, "{what}: the change is inside {kind}");
+        }
+    }
+
+    #[test]
+    fn output_is_what_the_shared_library_gives() {
+        for (_, old, new, _) in WAREHOUSE_EDITS {
+            for source in [*old, *new, "SELEC oops FROM (;", "SELECT 'é界🦀' -- c\n;"] {
+                let mut parser = tree_sitter::Parser::new();
+                parser
+                    .set_language(&tree_sitter_sequel::LANGUAGE.into())
+                    .expect("SQL grammar loads");
+                let tree = parser.parse(source, None).expect("a tree");
+                let cst = node_to_cst(tree.root_node(), source.as_bytes());
+                let json = serde_json::to_string(&cst).expect("CST JSON");
+                assert_eq!(process_impl(source), sql_parser_lib::process_impl(&json));
+            }
+        }
+    }
+
+    #[test]
+    fn clause_words_are_still_names() {
+        for word in [
+            "version",
+            "timestamp",
+            "pivot",
+            "unpivot",
+            "tablesample",
+            "percent",
+            "bucket",
+            "cluster",
+            "zorder",
+            "extend",
+            "aggregate",
+            "minus",
+            "none",
+            "auto",
+            "include",
+            "optimize",
+        ] {
+            let alias = parse_cst(&format!("SELECT a FROM t {word};"));
+            assert!(
+                alias.walk().any(|n| n.node_type == "identifier"
+                    && n.is_leaf()
+                    && n.text.as_deref() == Some(word)),
+                "{word} as an alias"
+            );
+            parse_cst(&format!(
+                "SELECT {word}, x.{word} FROM {word} WHERE {word} = 1;"
+            ));
+        }
+        // QUALIFY is reserved as an alias, but is still a column or table name.
+        parse_cst("SELECT qualify, x.qualify FROM qualify WHERE qualify = 1;");
+        // A column of a table named `table`, a set operation and an array slice.
+        parse_cst("SELECT (table.x) FROM (SELECT 1 AS x) AS `table`;");
+        let set = parse_cst("SELECT * FROM a EXCEPT (SELECT * FROM b);");
+        assert!(set.walk().any(|n| n.node_type == "set_operation"));
+        let slice = parse_cst("SELECT arr[x:y] FROM t;");
+        assert!(slice.walk().any(|n| n.node_type == "subscript"));
+        assert!(!slice.walk().any(|n| n.node_type == "path_access"));
     }
 
     #[test]
