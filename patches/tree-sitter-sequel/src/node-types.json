@@ -10841,7 +10841,7 @@
     },
     "children": {
       "multiple": true,
-      "required": false,
+      "required": true,
       "types": [
         {
           "type": "array",
@@ -10905,6 +10905,10 @@
         },
         {
           "type": "path_access",
+          "named": true
+        },
+        {
+          "type": "path_wildcard",
           "named": true
         },
         {
@@ -16432,6 +16436,10 @@
   },
   {
     "type": "parameter",
+    "named": true
+  },
+  {
+    "type": "path_wildcard",
     "named": true
   },
   {
