@@ -31,7 +31,7 @@ table clauses, `CLUSTER BY`, `OPTIMIZE ... ZORDER BY`, `COPY INTO`, `QUALIFY`, `
 These are not read yet. A file that uses one is reported as changed, without a detailed review:
 
 - `QUALIFY` in a query with no `FROM`
-- `COPY INTO ... WITH (...)`, as in Azure Synapse, and `$1` columns of a staged file
+- `$1` columns of a staged file in `COPY INTO`
 - Snowflake's `SAMPLE` as a short form of `TABLESAMPLE`
 - `CLUSTER BY`, `DISTRIBUTE BY` and `SORT BY` in a query
 - a pipe that starts with `VALUES`, or that uses `LATERAL VIEW`
