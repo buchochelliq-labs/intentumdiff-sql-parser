@@ -7,4 +7,10 @@ and, where present, this language's grammar crate(s):
 
 - `tree-sitter-sequel`
 
+Some test statements in `src/lib.rs` are adapted from other projects' test suites. No code of
+theirs is included:
+
+- Apache Spark 4.0.0 (`sql/core/src/test/resources/sql-tests/inputs`), Apache License 2.0
+- sqlglot (`tests/dialects`), MIT License, Copyright (c) Toby Mao
+
 All other dependencies are consumed unmodified from crates.io under their declared licenses.

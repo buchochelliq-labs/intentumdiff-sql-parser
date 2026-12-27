@@ -21,6 +21,24 @@ CI is a thin caller of the reusable `parser-ci.yml` owned by
 parser-CI fixes happen once there, not per parser repo. The `.claude/skills/` copies are
 stamped from the SDK master; edits belong there.
 
+## Warehouse SQL
+
+Besides standard SQL, the grammar reads the common Databricks, Spark and Snowflake forms: Delta
+table clauses, `CLUSTER BY`, `OPTIMIZE ... ZORDER BY`, `COPY INTO`, `QUALIFY`, `PIVOT` and
+`UNPIVOT`, `TABLESAMPLE`, `VERSION` and `TIMESTAMP AS OF`, `SELECT * EXCEPT`, paths such as
+`raw:a.b[1]`, and queries with the `|>` pipe.
+
+These are not read yet. A file that uses one is reported as changed, without a detailed review:
+
+- `QUALIFY` in a query with no `FROM`
+- `$1` columns of a staged file in `COPY INTO`
+- Snowflake's `SAMPLE` as a short form of `TABLESAMPLE`
+- `CLUSTER BY`, `DISTRIBUTE BY` and `SORT BY` in a query
+- a pipe that starts with `VALUES`, or that uses `LATERAL VIEW`
+- `CREATE TABLE ... CLUSTER BY` with neither columns nor a query
+
+`qualify` cannot be an unquoted table alias, because it starts a clause.
+
 ## Provenance
 
 Migrated files-only (no history) from the IntentumDiff monorepo
