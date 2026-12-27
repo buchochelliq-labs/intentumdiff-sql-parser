@@ -3367,12 +3367,16 @@ module.exports = grammar({
         // Words that open one of these clauses are still ordinary aliases without it.
         // QUALIFY is not one of them: `FROM t QUALIFY ...` would read it as an alias.
         field('alias', alias($._clause_word, $.identifier)),
+        seq(
+          field('alias', alias($._time_word, $.identifier)),
+          optional(alias($._column_list, $.list)),
+        ),
       ),
     ),
 
+    _time_word: $ => choice($.keyword_version, $.keyword_timestamp),
+
     _clause_word: $ => choice(
-      $.keyword_version,
-      $.keyword_timestamp,
       $.keyword_pivot,
       $.keyword_unpivot,
       $.keyword_tablesample,
@@ -3754,7 +3758,8 @@ module.exports = grammar({
       repeat(choice(seq('.', $.identifier), $._path_index)),
     )),
     _path_key: $ => choice($.identifier, $._path_index),
-    _path_index: $ => seq('[', choice($._expression, '*'), ']'),
+    // Named, because unnamed tokens are not in the review tree: raw:a[*] is not raw:a.
+    _path_index: $ => seq('[', choice($._expression, alias('*', $.path_wildcard)), ']'),
 
     op_other: $ => token(
       choice(

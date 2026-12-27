@@ -492,6 +492,14 @@ mod tests {
     }
 
     #[test]
+    fn a_path_wildcard_is_part_of_the_tree() {
+        // Only named nodes reach the review tree, so an unnamed `[*]` vanished from it.
+        let plain = semantic_tree("SELECT raw:store.fruit.type FROM t;");
+        let each = semantic_tree("SELECT raw:store.fruit[*].type FROM t;");
+        assert_ne!(plain["structural_hash"], each["structural_hash"]);
+    }
+
+    #[test]
     fn output_is_what_the_shared_library_gives() {
         for (_, old, new, _) in WAREHOUSE_EDITS {
             for source in [*old, *new, "SELEC oops FROM (;", "SELECT 'é界🦀' -- c\n;"] {
@@ -537,6 +545,10 @@ mod tests {
             parse_cst(&format!(
                 "SELECT {word}, x.{word} FROM {word} WHERE {word} = 1;"
             ));
+        }
+        // These two can also name columns; `pivot (` and the others always open their clause.
+        for word in ["version", "timestamp"] {
+            parse_cst(&format!("SELECT a FROM t {word}(a);"));
         }
         // QUALIFY is reserved as an alias, but is still a column or table name.
         parse_cst("SELECT qualify, x.qualify FROM qualify WHERE qualify = 1;");

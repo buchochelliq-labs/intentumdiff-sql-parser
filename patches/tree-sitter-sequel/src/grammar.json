@@ -19040,11 +19040,46 @@
               "named": true,
               "value": "identifier"
             }
+          },
+          {
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "FIELD",
+                "name": "alias",
+                "content": {
+                  "type": "ALIAS",
+                  "content": {
+                    "type": "SYMBOL",
+                    "name": "_time_word"
+                  },
+                  "named": true,
+                  "value": "identifier"
+                }
+              },
+              {
+                "type": "CHOICE",
+                "members": [
+                  {
+                    "type": "ALIAS",
+                    "content": {
+                      "type": "SYMBOL",
+                      "name": "_column_list"
+                    },
+                    "named": true,
+                    "value": "list"
+                  },
+                  {
+                    "type": "BLANK"
+                  }
+                ]
+              }
+            ]
           }
         ]
       }
     },
-    "_clause_word": {
+    "_time_word": {
       "type": "CHOICE",
       "members": [
         {
@@ -19054,7 +19089,12 @@
         {
           "type": "SYMBOL",
           "name": "keyword_timestamp"
-        },
+        }
+      ]
+    },
+    "_clause_word": {
+      "type": "CHOICE",
+      "members": [
         {
           "type": "SYMBOL",
           "name": "keyword_pivot"
@@ -21047,8 +21087,13 @@
               "name": "_expression"
             },
             {
-              "type": "STRING",
-              "value": "*"
+              "type": "ALIAS",
+              "content": {
+                "type": "STRING",
+                "value": "*"
+              },
+              "named": true,
+              "value": "path_wildcard"
             }
           ]
         },
