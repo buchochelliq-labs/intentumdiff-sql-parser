@@ -23,21 +23,30 @@ stamped from the SDK master; edits belong there.
 
 ## Warehouse SQL
 
-Besides standard SQL, the grammar reads the common Databricks, Spark and Snowflake forms: Delta
-table clauses, `CLUSTER BY`, `OPTIMIZE ... ZORDER BY`, `COPY INTO`, `QUALIFY`, `PIVOT` and
-`UNPIVOT`, `TABLESAMPLE`, `VERSION` and `TIMESTAMP AS OF`, `SELECT * EXCEPT`, paths such as
-`raw:a.b[1]`, and queries with the `|>` pipe.
+Besides standard SQL, the grammar reads the common Databricks, Spark, Snowflake and Postgres forms:
+
+- Tables: Delta table clauses, `CLUSTER BY`, `CLONE`, identity columns, `ARRAY<...>`, `MAP<...>` and
+  `STRUCT<...>` types, streaming tables with expectations, `OPTIMIZE ... ZORDER BY`, `COPY INTO`
+- Queries: `QUALIFY`, `PIVOT` and `UNPIVOT`, `TABLESAMPLE`, time travel, `LATERAL FLATTEN`,
+  `LATERAL VIEW`, `LEFT SEMI` and `ANTI JOIN`, `GROUPING SETS`, `SELECT * EXCEPT`, paths such as
+  `raw:a.b[1]`, `INTERVAL '1' DAY`, `AT TIME ZONE`, `WITHIN GROUP`, and queries with the `|>` pipe
+- Changes to data: `ON CONFLICT (column)`, `DELETE ... USING`, `INSERT ... REPLACE WHERE`, and `MERGE`
+  with `UPDATE SET *`, `INSERT *` and `NOT MATCHED BY SOURCE`
+- Other statements: `GRANT` and `REVOKE`, `DECLARE`, `USE`, `CALL`, `SHOW`, `DESCRIBE`, `COMMIT`, and
+  `CREATE`, `ALTER` and `DROP` for any other object, such as a volume, stage, stream or task
 
 These are not read yet. A file that uses one is reported as changed, without a detailed review:
 
-- `QUALIFY` in a query with no `FROM`
-- `$1` columns of a staged file in `COPY INTO`
-- Snowflake's `SAMPLE` as a short form of `TABLESAMPLE`
+- `MINUS` straight after a table name (`FROM t MINUS SELECT ...`); after `WHERE` or `GROUP BY` it is read
+- `WHERE` or `QUALIFY` in a query with no `FROM`
 - `CLUSTER BY`, `DISTRIBUTE BY` and `SORT BY` in a query
+- `STREAM f(...)`, without brackets around the function
+- strings with a backslash before the quote (`'it\'s'`)
 - a pipe that starts with `VALUES`, or that uses `LATERAL VIEW`
-- `CREATE TABLE ... CLUSTER BY` with neither columns nor a query
+- Hive's `FROM ... INSERT` and `SELECT TRANSFORM ... USING`
 
-`qualify` cannot be an unquoted table alias, because it starts a clause.
+These words start a clause, so they cannot be an unquoted table alias: `qualify`, `fetch`, `lateral`,
+`natural`. `try_cast` and `safe_cast` cannot name a column. `ignore`, `respect` and `within` cannot be an unquoted alias of a function call without `AS`.
 
 ## Provenance
 

@@ -39,6 +39,29 @@ fn language_info_for(ids: Vec<String>) -> Vec<LanguageInfoRecord> {
 }
 struct SqlParser;
 
+/// The name in `:name` or `$name`, as an identifier. `$1` and `?` have none.
+///
+/// The review compares words of a statement without letter case unless they are names, and most
+/// drivers do tell `:id` from `:ID`.
+fn parameter_name(node: tree_sitter::Node<'_>, source: &[u8]) -> Option<CstNode> {
+    let text = node.utf8_text(source).ok()?;
+    let name = text.trim_start_matches([':', '$']).trim_start();
+    if !name.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return None;
+    }
+    let end = node.end_position();
+    Some(CstNode {
+        node_type: "identifier".to_string(),
+        named: true,
+        text: Some(name.to_owned()),
+        start_line: end.row as u32,
+        start_col: (end.column - name.len()) as u32,
+        end_line: end.row as u32,
+        end_col: end.column as u32,
+        children: Vec::new(),
+    })
+}
+
 /// The words of an ERROR node that none of its named children hold, or None if there are none.
 ///
 /// Only named nodes reach the review tree, so a number or keyword that error recovery left
@@ -68,6 +91,8 @@ fn node_to_cst(node: tree_sitter::Node<'_>, source: &[u8]) -> CstNode {
     // a leaf like any other identifier, so that it keeps its own text as its label.
     let children: Vec<CstNode> = if node.kind() == "identifier" {
         Vec::new()
+    } else if node.kind() == "parameter" {
+        parameter_name(node, source).into_iter().collect()
     } else {
         (0..node.named_child_count())
             .filter_map(|i| node.named_child(i))
@@ -486,6 +511,361 @@ mod tests {
             "SELECT * REPLACE (a + 2 AS a) FROM t;",
             "replace_columns",
         ),
+        // Everyday SQL that went to error recovery. Ours, unless marked `sqlglot`.
+        (
+            "sqlglot: INTERVAL with a unit",
+            "SELECT DATE_ADD(x, INTERVAL '1' YEAR), CURRENT_DATE - INTERVAL 7 DAYS;",
+            "SELECT DATE_ADD(x, INTERVAL '1' YEAR), CURRENT_DATE - INTERVAL 7 HOURS;",
+            "interval",
+        ),
+        (
+            "text of an INTERVAL",
+            "SELECT INTERVAL '1 day';",
+            "SELECT INTERVAL '2 day';",
+            "interval",
+        ),
+        (
+            "INTERVAL range",
+            "SELECT CAST(x AS INTERVAL DAY TO SECOND) FROM t;",
+            "SELECT CAST(x AS INTERVAL DAY TO MINUTE) FROM t;",
+            "cast",
+        ),
+        (
+            "unary minus",
+            "SELECT SUM(-amount), -(a + b) FROM t;",
+            "SELECT SUM(+amount), -(a + b) FROM t;",
+            "unary_expression",
+        ),
+        (
+            "AT TIME ZONE",
+            "SELECT ts AT TIME ZONE 'UTC' FROM t;",
+            "SELECT ts AT TIME ZONE 'CET' FROM t;",
+            "binary_expression",
+        ),
+        (
+            "ESCAPE",
+            "SELECT a FROM t WHERE b LIKE '%!%%' ESCAPE '!';",
+            "SELECT a FROM t WHERE b LIKE '%!%%' ESCAPE '?';",
+            "where",
+        ),
+        (
+            "RLIKE",
+            "SELECT a FROM t WHERE b RLIKE 'x' AND c NOT RLIKE 'y';",
+            "SELECT a FROM t WHERE b RLIKE 'x' AND c RLIKE 'y';",
+            "where",
+        ),
+        (
+            "named arguments",
+            "SELECT * FROM TABLE(FLATTEN(input => t.a, outer => TRUE)) AS f;",
+            "SELECT * FROM TABLE(FLATTEN(input => t.a, outer => FALSE)) AS f;",
+            "invocation",
+        ),
+        (
+            "sqlglot: WITHIN GROUP",
+            "SELECT PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY salary) FROM employees;",
+            "SELECT PERCENTILE_CONT(0.25) WITHIN GROUP (ORDER BY salary DESC) FROM employees;",
+            "within_group",
+        ),
+        (
+            "sqlglot: IGNORE NULLS",
+            "SELECT LAG(x) IGNORE NULLS OVER (PARTITION BY y ORDER BY z);",
+            "SELECT LAG(x) RESPECT NULLS OVER (PARTITION BY y ORDER BY z);",
+            "window_function",
+        ),
+        (
+            "named windows",
+            "SELECT SUM(a) OVER (w ORDER BY b), SUM(a) OVER v FROM t WINDOW w AS (PARTITION BY c), v AS (ORDER BY d);",
+            "SELECT SUM(a) OVER (w ORDER BY b), SUM(a) OVER v FROM t WINDOW w AS (PARTITION BY c), v AS (ORDER BY e);",
+            "window_clause",
+        ),
+        (
+            "array literals",
+            "SELECT [1, 2], ARRAY(1, ARRAY(0)) FROM t;",
+            "SELECT [1, 2], ARRAY(1, ARRAY(1)) FROM t;",
+            "array",
+        ),
+        (
+            "nested types",
+            "CREATE TABLE t (a ARRAY<STRING>, b STRUCT<c: MAP<STRING, INT>, name: STRING>);",
+            "CREATE TABLE t (a ARRAY<STRING>, b STRUCT<c: MAP<STRING, DATE>, name: STRING>);",
+            "generic_type",
+        ),
+        (
+            "parameters",
+            "SELECT $1, :name FROM t WHERE a = :limit;",
+            "SELECT $2, :name FROM t WHERE a = :limit;",
+            "select",
+        ),
+        (
+            "SUBSTRING FROM",
+            "SELECT SUBSTRING(a FROM 2 FOR 3), TRIM(BOTH 'x' FROM b) FROM t;",
+            "SELECT SUBSTRING(a FROM 2 FOR 4), TRIM(BOTH 'x' FROM b) FROM t;",
+            "invocation",
+        ),
+        (
+            "field of a value",
+            "SELECT items[0].price, f(x).name FROM t;",
+            "SELECT items[0].cost, f(x).name FROM t;",
+            "field_access",
+        ),
+        (
+            "ANTI JOIN",
+            "SELECT * FROM a LEFT ANTI JOIN b ON a.x = b.x;",
+            "SELECT * FROM a LEFT SEMI JOIN b ON a.x = b.x;",
+            "join",
+        ),
+        (
+            "NATURAL JOIN",
+            "SELECT * FROM a NATURAL JOIN b;",
+            "SELECT * FROM a NATURAL JOIN c;",
+            "join",
+        ),
+        (
+            "LATERAL FLATTEN",
+            "SELECT f.value FROM t, LATERAL FLATTEN(input => t.a) f WHERE f.value > 1;",
+            "SELECT f.value FROM t, LATERAL FLATTEN(input => t.b) f WHERE f.value > 1;",
+            "relation",
+        ),
+        (
+            "LATERAL VIEW",
+            "SELECT b, e FROM t LATERAL VIEW OUTER POSEXPLODE(c) y AS d, e WHERE b > 1;",
+            "SELECT b, e FROM t LATERAL VIEW POSEXPLODE(c) y AS d, e WHERE b > 1;",
+            "lateral_view",
+        ),
+        (
+            "set operation in parentheses",
+            "(SELECT a FROM t) UNION ALL (SELECT b FROM u) ORDER BY 1 LIMIT 5;",
+            "(SELECT a FROM t) UNION ALL (SELECT b FROM u) ORDER BY 1 LIMIT 6;",
+            "limit",
+        ),
+        (
+            "MINUS",
+            "SELECT a FROM t WHERE a > 1 MINUS SELECT a FROM u;",
+            "SELECT a FROM t WHERE a > 1 INTERSECT SELECT a FROM u;",
+            "set_operation",
+        ),
+        (
+            "FETCH",
+            "SELECT a FROM t ORDER BY a OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY;",
+            "SELECT a FROM t ORDER BY a OFFSET 5 ROWS FETCH NEXT 20 ROWS ONLY;",
+            "fetch",
+        ),
+        (
+            "FOR UPDATE after a table",
+            "SELECT a FROM t FOR UPDATE;",
+            "SELECT a FROM t FOR SHARE;",
+            "relation",
+        ),
+        (
+            "DEFAULT before NOT NULL",
+            "CREATE TABLE t (n INT DEFAULT 0 NOT NULL, d DATE DEFAULT now() NOT NULL);",
+            "CREATE TABLE t (n INT DEFAULT 1 NOT NULL, d DATE DEFAULT now() NOT NULL);",
+            "column_definition",
+        ),
+        (
+            "FOR UPDATE",
+            "SELECT a FROM t WHERE id = 1 FOR UPDATE SKIP LOCKED;",
+            "SELECT a FROM t WHERE id = 1 FOR UPDATE NOWAIT;",
+            "from",
+        ),
+        (
+            "GROUPING SETS",
+            "SELECT a, SUM(b) FROM t GROUP BY GROUPING SETS ((a), (a, b)) HAVING SUM(b) > 1;",
+            "SELECT a, SUM(b) FROM t GROUP BY GROUPING SETS ((a), (a, c)) HAVING SUM(b) > 1;",
+            "grouping_sets",
+        ),
+        (
+            "GROUP BY ALL",
+            "SELECT a, SUM(b) FROM t GROUP BY ALL ORDER BY a;",
+            "SELECT a, SUM(b) FROM t GROUP BY a ORDER BY a;",
+            "group_by",
+        ),
+        (
+            "VALUES as a table",
+            "SELECT * FROM VALUES (1, 'a'), (2, 'b') AS v(x, y);",
+            "SELECT * FROM VALUES (1, 'a'), (2, 'c') AS v(x, y);",
+            "values",
+        ),
+        (
+            "SAMPLE",
+            "SELECT * FROM t SAMPLE (10) SEED (1);",
+            "SELECT * FROM t SAMPLE (20) SEED (1);",
+            "tablesample",
+        ),
+        (
+            "ON CONFLICT target",
+            "INSERT INTO t (a, b) VALUES (1, 2) ON CONFLICT (a) DO UPDATE SET b = EXCLUDED.b;",
+            "INSERT INTO t (a, b) VALUES (1, 2) ON CONFLICT (b) DO UPDATE SET b = EXCLUDED.b;",
+            "insert",
+        ),
+        (
+            "INSERT OVERWRITE a partition",
+            "INSERT OVERWRITE TABLE t PARTITION (ds = '2020', hr) SELECT a FROM u;",
+            "INSERT OVERWRITE TABLE t PARTITION (ds = '2021', hr) SELECT a FROM u;",
+            "table_partition",
+        ),
+        (
+            "REPLACE WHERE",
+            "INSERT INTO t REPLACE WHERE d > 1 SELECT a FROM u;",
+            "INSERT INTO t REPLACE WHERE d > 2 SELECT a FROM u;",
+            "insert",
+        ),
+        (
+            "DELETE USING",
+            "DELETE FROM t USING u WHERE t.a = u.a;",
+            "DELETE FROM t USING u WHERE t.a = u.b;",
+            "where",
+        ),
+        (
+            "MERGE with every column",
+            "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET * WHEN NOT MATCHED THEN INSERT *;",
+            "MERGE INTO t USING s ON t.a = s.a WHEN MATCHED THEN UPDATE SET b = s.b WHEN NOT MATCHED THEN INSERT *;",
+            "when_clause",
+        ),
+        (
+            "MERGE by source",
+            "MERGE INTO t USING s ON t.a = s.a WHEN NOT MATCHED BY SOURCE AND t.c < 5 THEN UPDATE SET c = 'x';",
+            "MERGE INTO t USING s ON t.a = s.a WHEN NOT MATCHED BY SOURCE AND t.c < 6 THEN UPDATE SET c = 'x';",
+            "when_clause",
+        ),
+        (
+            "GRANT",
+            "GRANT SELECT, INSERT ON TABLE db.t TO ROLE analyst;",
+            "GRANT SELECT, UPDATE ON TABLE db.t TO ROLE analyst;",
+            "grant",
+        ),
+        (
+            "REVOKE",
+            "REVOKE USAGE ON ALL TABLES IN SCHEMA db.s FROM ROLE r;",
+            "REVOKE USAGE ON ALL TABLES IN SCHEMA db.s FROM ROLE q;",
+            "revoke",
+        ),
+        (
+            "USE",
+            "USE CATALOG main;",
+            "USE CATALOG dev;",
+            "command",
+        ),
+        (
+            "CALL",
+            "CALL sys.refresh(1, 'x');",
+            "CALL sys.refresh(2, 'x');",
+            "command",
+        ),
+        (
+            "COMMIT on its own",
+            "COMMIT;",
+            "ROLLBACK;",
+            "statement",
+        ),
+        (
+            "DECLARE",
+            "DECLARE OR REPLACE VARIABLE x INT DEFAULT 5;",
+            "DECLARE OR REPLACE VARIABLE x INT DEFAULT 6;",
+            "declare_variable",
+        ),
+        (
+            "identity column",
+            "CREATE TABLE t (id BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 1));",
+            "CREATE TABLE t (id BIGINT GENERATED ALWAYS AS IDENTITY (START WITH 1 INCREMENT BY 2));",
+            "identity_column",
+        ),
+        (
+            "named foreign key",
+            "CREATE TABLE t (b INT, CONSTRAINT fk FOREIGN KEY (b) REFERENCES u (c), CHECK (b > 0 AND b IS NOT NULL));",
+            "CREATE TABLE t (b INT, CONSTRAINT fk FOREIGN KEY (b) REFERENCES u (d), CHECK (b > 0 AND b IS NOT NULL));",
+            "constraint",
+        ),
+        (
+            "CLONE",
+            "CREATE TABLE t SHALLOW CLONE u;",
+            "CREATE TABLE t DEEP CLONE u;",
+            "table_clone",
+        ),
+        (
+            "view with comments",
+            "CREATE OR REPLACE VIEW v (a COMMENT 'x', b) COMMENT 'view' AS SELECT a, b FROM t;",
+            "CREATE OR REPLACE VIEW v (a COMMENT 'y', b) COMMENT 'view' AS SELECT a, b FROM t;",
+            "create_view",
+        ),
+        (
+            "streaming table",
+            "CREATE OR REFRESH STREAMING TABLE t (CONSTRAINT ok EXPECT (a IS NOT NULL) ON VIOLATION DROP ROW) AS SELECT * FROM STREAM(u);",
+            "CREATE OR REFRESH STREAMING TABLE t (CONSTRAINT ok EXPECT (a IS NOT NULL) ON VIOLATION FAIL UPDATE) AS SELECT * FROM STREAM(u);",
+            "expectation",
+        ),
+        (
+            "any other object",
+            "CREATE OR REPLACE TASK k WAREHOUSE = wh SCHEDULE = '5 minutes' AS INSERT INTO t SELECT a FROM u;",
+            "CREATE OR REPLACE TASK k WAREHOUSE = wh SCHEDULE = '9 minutes' AS INSERT INTO t SELECT a FROM u;",
+            "object_property",
+        ),
+        (
+            "ALTER TABLE properties",
+            "ALTER TABLE t SET TBLPROPERTIES ('a' = 'b');",
+            "ALTER TABLE t SET TBLPROPERTIES ('a' = 'c');",
+            "set_properties",
+        ),
+        (
+            "ALTER another object",
+            "ALTER WAREHOUSE w SET WAREHOUSE_SIZE = 'LARGE';",
+            "ALTER WAREHOUSE w SET WAREHOUSE_SIZE = 'SMALL';",
+            "alter_object",
+        ),
+        (
+            "DROP several",
+            "DROP TABLE IF EXISTS a, b CASCADE;",
+            "DROP TABLE IF EXISTS a, c CASCADE;",
+            "drop_table",
+        ),
+        (
+            "Snowflake time travel",
+            "SELECT * FROM t AT (OFFSET => -60) AS x;",
+            "SELECT * FROM t BEFORE (OFFSET => -60) AS x;",
+            "time_travel",
+        ),
+        (
+            "FLATTEN after a join",
+            "SELECT * FROM a JOIN b ON a.x = b.x, LATERAL FLATTEN(input => a.y) f;",
+            "SELECT * FROM a JOIN b ON a.x = b.x, LATERAL FLATTEN(input => a.z) f;",
+            "relation",
+        ),
+        (
+            "path into a call",
+            "SELECT PARSE_JSON(x):y[0], $1:a::int FROM t;",
+            "SELECT PARSE_JSON(x):y[1], $1:a::int FROM t;",
+            "path_access",
+        ),
+        (
+            "procedure with a block",
+            "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1 WHERE b = 2; END;",
+            "CREATE PROCEDURE p AS BEGIN UPDATE t SET a = 1 WHERE b = 3; END;",
+            "block",
+        ),
+        (
+            "IF in a block",
+            "CREATE PROCEDURE p(a INT) AS BEGIN IF a IS NULL THEN RAISE missing; ELSE UPDATE t SET b = a; END IF; END;",
+            "CREATE PROCEDURE p(a INT) AS BEGIN IF a IS NULL THEN RAISE missing; ELSE UPDATE t SET c = a; END IF; END;",
+            "if_statement",
+        ),
+        (
+            "object literal",
+            "SELECT {'a': 1, 'b': [2]} FROM t;",
+            "SELECT {'a': 1, 'b': [3]} FROM t;",
+            "object_literal",
+        ),
+        (
+            "SHOW",
+            "SHOW GRANTS ON TABLE t;",
+            "SHOW GRANTS ON TABLE u;",
+            "command",
+        ),
+        (
+            "procedure",
+            "CREATE OR REPLACE PROCEDURE p(a INT) RETURNS STRING LANGUAGE SQL AS $$ BEGIN RETURN 1; END; $$;",
+            "CREATE OR REPLACE PROCEDURE p(a INT) RETURNS STRING LANGUAGE SQL AS $$ BEGIN RETURN 2; END; $$;",
+            "create_function",
+        ),
     ];
 
     /// Hash of every node of `kind`, in order.
@@ -518,6 +898,67 @@ mod tests {
     }
 
     #[test]
+    fn new_clause_words_are_still_names() {
+        // Each of these opens a clause added with the everyday SQL above.
+        for source in [
+            "SELECT a at, b before FROM t at;",
+            "SELECT a FROM t at (a, b);",
+            "SELECT 1 limit;",
+            "SELECT 1 offset;",
+            "SELECT COALESCE(values, 0), x IN (values + 1, 2) FROM values;",
+            "SELECT CAST(a AS ARRAY), b::map, c::struct FROM t;",
+            "REPLACE INTO table SELECT id FROM u;",
+            "SET variable = 1;",
+            "SELECT INTERVAL '1 day' + '2 hours'::interval;",
+            "SELECT day, month, x.year, hour FROM t WHERE minute = 1;",
+            "SELECT a sort, b cluster FROM t sort JOIN u cluster ON sort.a = cluster.a;",
+            "SELECT 1 minus, f(a) escape FROM t offset, u distribute;",
+            "CREATE FUNCTION f(map INT, struct INT) RETURNS INT RETURN map + struct;",
+            "SELECT share, skip, next, target, source, clone, run, grant FROM t;",
+            "CREATE TABLE t (id char(36) DEFAULT (uuid()));",
+        ] {
+            parse_cst(source);
+        }
+        // A sign before digits is part of the number, and before anything else an operator.
+        let number = parse_cst("SELECT -5;");
+        assert!(!number.walk().any(|n| n.node_type == "unary_expression"));
+        let minus = semantic_tree("SELECT -a FROM t;");
+        let plain = semantic_tree("SELECT a FROM t;");
+        assert_ne!(minus["structural_hash"], plain["structural_hash"]);
+    }
+
+    #[test]
+    fn a_statement_can_follow_a_function_that_returns_an_expression() {
+        // RETURN took the `;` for itself, so a second one was needed.
+        let source = "CREATE FUNCTION f(a INT) RETURNS INT RETURN a + 1; SELECT 1;";
+        assert_eq!(
+            top_level_statement_types(source),
+            ["create_function", "select"]
+        );
+    }
+
+    #[test]
+    fn a_parameter_has_its_name_in_the_tree() {
+        for (source, name, column) in [
+            ("SELECT :Id;", Some("Id"), 8),
+            ("SELECT $Id;", Some("Id"), 8),
+            ("SELECT $1;", None, 0),
+            ("SELECT ?;", None, 0),
+        ] {
+            let cst = parse_cst(source);
+            let parameter = cst
+                .walk()
+                .find(|node| node.node_type == "parameter")
+                .expect("a parameter");
+            let child = parameter.children.first();
+            assert_eq!(child.and_then(|c| c.text.as_deref()), name, "{source}");
+            assert_eq!(child.map_or(0, |c| c.start_col), column, "{source}");
+        }
+        let numbers = |source: &str| semantic_tree(source)["structural_hash"].clone();
+        assert_ne!(numbers("SELECT $1;"), numbers("SELECT $2;"));
+    }
+
+    #[test]
     fn a_path_wildcard_is_part_of_the_tree() {
         // Only named nodes reach the review tree, so an unnamed `[*]` vanished from it.
         let plain = semantic_tree("SELECT raw:store.fruit.type FROM t;");
@@ -531,7 +972,10 @@ mod tests {
         let tree = |source: &str| semantic_tree(source)["structural_hash"].clone();
         let old = "SELECT f((0 0 FROM x;";
         assert_ne!(tree(old), tree("SELECT f((0 1 FROM x;"));
-        assert_ne!(tree("SELECT a FROM t WHERE ) 1 2;"), tree("SELECT a FROM t WHERE ) 1 3;"));
+        assert_ne!(
+            tree("SELECT a FROM t WHERE ) 1 2;"),
+            tree("SELECT a FROM t WHERE ) 1 3;")
+        );
         // Spacing is not a word.
         assert_eq!(tree(old), tree("SELECT f((0   0 FROM x;"));
     }
