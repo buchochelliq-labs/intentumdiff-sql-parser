@@ -23,7 +23,26 @@ module.exports = grammar({
     [$.timestamp],
     // IntentumDiff patch: `* EXCEPT (a)` against `SELECT * EXCEPT (SELECT ...)`.
     [$.all_fields],
+    // IntentumDiff patch: `f(a ARRAY<INT>)` against `f(int ARRAY)`.
+    [$.function_argument, $.object_reference],
+    // IntentumDiff patch: `SELECT 1 limit` against `SELECT 1 LIMIT 5`.
+    [$.term],
+    // IntentumDiff patch: `DROP COLUMN a, b` against `DROP COLUMN a, b INT`.
+    [$.drop_column],
+    // IntentumDiff patch: `f(map INT)` against `f(MAP<INT, INT>)`.
+    [$.function_argument, $.generic_type],
+    // IntentumDiff patch: the text body in `AS "x"` against the declaration in `AS "x" INT;`.
+    [$.function_body, $.identifier],
+    // IntentumDiff patch: `DEFAULT 0 NOT NULL` against `DEFAULT 0 NOT IN (1)`.
+    [$._inner_default_expression, $._expression],
+    // IntentumDiff patch: `x::array < 3` against `x::ARRAY<INT>`.
+    [$.generic_type],
+    // IntentumDiff patch: the alias in `t at (a, b)` against `t AT (OFFSET => -60)`.
+    [$._soft_word, $._point_in_time],
   ],
+
+  // One entry less in every state where an expression can start. See `rules`.
+  inline: $ => [$._tsql_parameter],
 
   precedences: $ => [
     [
@@ -41,11 +60,15 @@ module.exports = grammar({
       'between',
       'clause_connective',
       'clause_disjunctive',
+      'argument',
     ],
   ],
 
   word: $ => $._identifier,
 
+  // IntentumDiff patch: a state with more than 64 entries is stored as a full row, and most
+  // states inside an expression are close to that. So a word with several spellings is one
+  // token(...) here, and so are operators of one precedence that no other rule uses.
   rules: {
     program: $ => seq(
       // any number of transactions, statements, or blocks with a terminating ;
@@ -55,15 +78,19 @@ module.exports = grammar({
             $.transaction,
             $.statement,
             $.block,
+            alias($._end_transaction, $.statement),
           ),
           ';',
         ),
       ),
       // optionally, a single statement without a terminating ;
       optional(
-        $.statement,
+        choice($.statement, alias($._end_transaction, $.statement)),
       ),
     ),
+
+    // IntentumDiff patch: COMMIT and ROLLBACK can stand alone.
+    _end_transaction: $ => choice($._commit, $._rollback),
 
     keyword_select: _ => make_keyword("select"),
     keyword_delete: _ => make_keyword("delete"),
@@ -147,7 +174,11 @@ module.exports = grammar({
     keyword_distinct: _ => make_keyword("distinct"),
     keyword_constraint: _ => make_keyword("constraint"),
     keyword_filter: _ => make_keyword("filter"),
-    keyword_cast: _ => make_keyword("cast"),
+    keyword_cast: _ => token(choice(
+      make_keyword("cast"),
+      make_keyword("try_cast"),
+      make_keyword("safe_cast"),
+    )),
     keyword_separator: _ => make_keyword("separator"),
     keyword_case: _ => make_keyword("case"),
     keyword_when: _ => make_keyword("when"),
@@ -244,7 +275,79 @@ module.exports = grammar({
     keyword_spgist: _ => make_keyword("spgist"),
     keyword_gin:  _ => make_keyword("gin"),
     keyword_brin: _ => make_keyword("brin"),
-    keyword_like: _ => choice(make_keyword("like"),make_keyword("ilike")),
+    // IntentumDiff patch: words of the statement forms added below.
+    keyword_continue: _ => make_keyword("continue"),
+    keyword_grant: _ => make_keyword("grant"),
+    keyword_revoke: _ => make_keyword("revoke"),
+    keyword_identity: _ => make_keyword("identity"),
+    keyword_autoincrement: _ => make_keyword("autoincrement"),
+    keyword_target: _ => make_keyword("target"),
+    keyword_source: _ => make_keyword("source"),
+    keyword_evolution: _ => make_keyword("evolution"),
+    keyword_clone: _ => make_keyword("clone"),
+    keyword_shallow: _ => make_keyword("shallow"),
+    keyword_deep: _ => make_keyword("deep"),
+    keyword_transient: _ => make_keyword("transient"),
+    keyword_secure: _ => make_keyword("secure"),
+    keyword_dynamic: _ => make_keyword("dynamic"),
+    keyword_streaming: _ => make_keyword("streaming"),
+    keyword_refresh: _ => make_keyword("refresh"),
+    keyword_grants: _ => make_keyword("grants"),
+    keyword_options: _ => make_keyword("options"),
+    keyword_expect: _ => make_keyword("expect"),
+    keyword_violation: _ => make_keyword("violation"),
+    keyword_fail: _ => make_keyword("fail"),
+    keyword_retain: _ => make_keyword("retain"),
+    keyword_hours: _ => make_keyword("hours"),
+    keyword_dry: _ => make_keyword("dry"),
+    keyword_run: _ => make_keyword("run"),
+    keyword_variable: _ => token(choice(make_keyword("variable"), make_keyword("var"))),
+    keyword_unset: _ => make_keyword("unset"),
+    keyword_deterministic: _ => make_keyword("deterministic"),
+    // The first word of a statement that is read as a list of words and values.
+    keyword_foreign_language: _ => token(choice(
+      ...["python", "javascript", "java", "scala", "r", "js", "plpython3u"].map(word => make_keyword(word)),
+    )),
+    keyword_elseif: _ => token(choice(make_keyword("elseif"), make_keyword("elsif"))),
+    keyword_command: _ => token(choice(
+      ...["use", "describe", "desc", "refresh", "uncache", "call", "undrop", "lock", "kill",
+        "list", "ls", "remove", "rm", "put", "get", "load", "msck", "execute", "attach", "detach",
+        "checkpoint", "savepoint", "deallocate", "prepare", "start", "export", "raise",
+      ].map(word => make_keyword(word))),
+    ),
+    keyword_like: _ => token(choice(
+      make_keyword("like"),
+      make_keyword("ilike"),
+      // IntentumDiff patch: Spark, Hive, Snowflake and MySQL.
+      make_keyword("rlike"),
+      make_keyword("regexp")),
+    ),
+    // IntentumDiff patch: words of the query and expression forms added below.
+    keyword_at: _ => make_keyword("at"),
+    keyword_within: _ => make_keyword("within"),
+    keyword_respect: _ => make_keyword("respect"),
+    keyword_grouping: _ => make_keyword("grouping"),
+    keyword_sets: _ => make_keyword("sets"),
+    keyword_rollup: _ => make_keyword("rollup"),
+    keyword_cube: _ => make_keyword("cube"),
+    keyword_semi: _ => make_keyword("semi"),
+    keyword_anti: _ => make_keyword("anti"),
+    keyword_fetch: _ => make_keyword("fetch"),
+    keyword_next: _ => make_keyword("next"),
+    keyword_share: _ => make_keyword("share"),
+    keyword_skip: _ => make_keyword("skip"),
+    keyword_locked: _ => make_keyword("locked"),
+
+    keyword_sample: _ => make_keyword("sample"),
+    keyword_seed: _ => make_keyword("seed"),
+    keyword_map: _ => make_keyword("map"),
+    keyword_struct: _ => make_keyword("struct"),
+    interval_unit: _ => token(choice(
+      ...["year", "quarter", "month", "week", "day", "hour", "minute", "second",
+        "millisecond", "microsecond", "nanosecond"].flatMap(
+        unit => [make_keyword(unit), make_keyword(unit + "s")],
+      ),
+    )),
     keyword_similar: _ => make_keyword("similar"),
     keyword_unsigned: _ => make_keyword("unsigned"),
     keyword_zerofill: _ => make_keyword("zerofill"),
@@ -392,6 +495,7 @@ module.exports = grammar({
     // Operators
     is_not: $ => prec.left(seq($.keyword_is, $.keyword_not)),
     not_like: $ => seq($.keyword_not, $.keyword_like),
+    at_time_zone: $ => seq($.keyword_at, $.keyword_time, $.keyword_zone),
     similar_to: $ => seq($.keyword_similar, $.keyword_to),
     not_similar_to: $ => seq($.keyword_not, $.keyword_similar, $.keyword_to),
     distinct_from: $ => seq($.keyword_is, $.keyword_distinct, $.keyword_from),
@@ -423,17 +527,17 @@ module.exports = grammar({
     keyword_varbinary: _ => make_keyword("varbinary"),
     keyword_image: _ => make_keyword("image"),
 
-    keyword_smallserial: _ => choice(make_keyword("smallserial"),make_keyword("serial2")),
-    keyword_serial: _ => choice(make_keyword("serial"),make_keyword("serial4")),
-    keyword_bigserial: _ => choice(make_keyword("bigserial"),make_keyword("serial8")),
-    keyword_tinyint: _ => choice(make_keyword("tinyint"),make_keyword("int1")),
-    keyword_smallint: _ => choice(make_keyword("smallint"),make_keyword("int2")),
-    keyword_mediumint: _ => choice(make_keyword("mediumint"),make_keyword("int3")),
-    keyword_int: _ => choice(make_keyword("int"), make_keyword("integer"), make_keyword("int4")),
-    keyword_bigint: _ => choice(make_keyword("bigint"),make_keyword("int8")),
+    keyword_smallserial: _ => token(choice(make_keyword("smallserial"),make_keyword("serial2"))),
+    keyword_serial: _ => token(choice(make_keyword("serial"),make_keyword("serial4"))),
+    keyword_bigserial: _ => token(choice(make_keyword("bigserial"),make_keyword("serial8"))),
+    keyword_tinyint: _ => token(choice(make_keyword("tinyint"),make_keyword("int1"))),
+    keyword_smallint: _ => token(choice(make_keyword("smallint"),make_keyword("int2"))),
+    keyword_mediumint: _ => token(choice(make_keyword("mediumint"),make_keyword("int3"))),
+    keyword_int: _ => token(choice(make_keyword("int"), make_keyword("integer"), make_keyword("int4"))),
+    keyword_bigint: _ => token(choice(make_keyword("bigint"),make_keyword("int8"))),
     keyword_decimal: _ => make_keyword("decimal"),
     keyword_numeric: _ => make_keyword("numeric"),
-    keyword_real: _ => choice(make_keyword("real"),make_keyword("float4")),
+    keyword_real: _ => token(choice(make_keyword("real"),make_keyword("float4"))),
     keyword_float: _ => make_keyword("float"),
     keyword_double: _ => make_keyword("double"),
     keyword_precision: _ => make_keyword("precision"),
@@ -543,7 +647,8 @@ module.exports = grammar({
           $.time,
           $.timestamp,
           $.keyword_timestamptz,
-          $.keyword_interval,
+          prec.right(seq($.keyword_interval, optional($._interval_range))),
+          $.generic_type,
 
           $.keyword_geometry,
           $.keyword_geography,
@@ -557,7 +662,14 @@ module.exports = grammar({
           $.keyword_regproc,
           $.keyword_regtype,
 
-          field("custom_type", $.object_reference)
+          field("custom_type", $.object_reference),
+          // IntentumDiff patch: NUMBER(38, 0) and VARCHAR2(20).
+          seq(
+            field("custom_type", $.object_reference),
+            '(',
+            choice($._size, $._precision_scale),
+            ')',
+          )
         ),
         optional($.array_size_definition)
       ),
@@ -574,6 +686,14 @@ module.exports = grammar({
       '[',
       optional(field("size", alias($._integer, $.literal))),
       ']'
+    ),
+
+    _size: $ => field('size', alias($._natural_number, $.literal)),
+    _precision: $ => field('precision', alias($._natural_number, $.literal)),
+    _precision_scale: $ => seq(
+      field('precision', alias($._natural_number, $.literal)),
+      ',',
+      field('scale', alias($._natural_number, $.literal)),
     ),
 
     tinyint: $ => unsigned_type($, parametric_type($, $.keyword_tinyint)),
@@ -641,21 +761,48 @@ module.exports = grammar({
       paren_list(field("value", alias($._literal_string, $.literal)), true)
     ),
 
-    array: $ => seq(
-      $.keyword_array,
-      choice(
-        seq(
-          "[",
-          comma_list($._expression),
-          "]"
-        ),
-        seq(
-          "(",
-          $._dml_read,
-          ")",
-        )
-      )
+    // IntentumDiff patch: ARRAY<INT>, MAP<STRING, INT> and STRUCT<a: INT, b STRING>.
+    generic_type: $ => choice(
+      // With no type inside, these are names, as in CAST(x AS ARRAY).
+      prec.dynamic(-1, field('name', alias(
+        choice($.keyword_array, $.keyword_map, $.keyword_struct),
+        $.identifier,
+      ))),
+      seq($.keyword_array, '<', $._type, '>'),
+      seq($.keyword_map, '<', $._type, ',', $._type, '>'),
+      seq($.keyword_struct, '<', comma_list($.struct_field, true), '>'),
     ),
+
+    struct_field: $ => seq(
+      field('name', $.identifier),
+      optional(':'),
+      field('type', $._type),
+      optional($._not_null),
+      optional($._column_comment),
+    ),
+
+    array: $ => choice(
+      seq(
+        $.keyword_array,
+        choice(
+          seq(
+            "[",
+            optional($._expression_list),
+            "]"
+          ),
+          seq(
+            "(",
+            $._dml_read,
+            ")",
+          ),
+          // IntentumDiff patch: Spark and Databricks.
+          seq('(', optional($._expression_list), ')'),
+        )
+      ),
+      // IntentumDiff patch: Snowflake, BigQuery and DuckDB.
+      seq('[', optional($._expression_list), ']'),
+    ),
+
 
     comment: _ => /--.*/,
     // https://stackoverflow.com/questions/13014947/regex-to-match-a-c-style-multiline-comment
@@ -667,12 +814,7 @@ module.exports = grammar({
         $.keyword_transaction,
       ),
       optional(';'),
-      repeat(
-        seq(
-          $.statement,
-          ';'
-        ),
-      ),
+      repeat($._block_statement),
       choice(
         $._commit,
         $._rollback,
@@ -696,13 +838,27 @@ module.exports = grammar({
     block: $ => seq(
       $.keyword_begin,
       optional(';'),
-      repeat(
-        seq(
-          $.statement,
-          ';'
-        ),
-      ),
+      repeat($._block_statement),
       $.keyword_end,
+    ),
+
+    // IntentumDiff patch: IF in Databricks and Snowflake scripts, and in procedures.
+    _block_statement: $ => seq(choice($.statement, $.if_statement), ';'),
+
+    if_statement: $ => seq(
+      $.keyword_if,
+      field('condition', $._expression),
+      $.keyword_then,
+      repeat1($._block_statement),
+      repeat(seq(
+        $.keyword_elseif,
+        field('condition', $._expression),
+        $.keyword_then,
+        repeat1($._block_statement),
+      )),
+      optional(seq($.keyword_else, repeat1($._block_statement))),
+      $.keyword_end,
+      $.keyword_if,
     ),
 
     statement: $ => seq(
@@ -716,6 +872,8 @@ module.exports = grammar({
         $._dml_write,
         optional_parenthesis($._dml_read),
         alias($._table_pipe_query, $.pipe_query),
+        // IntentumDiff patch: rows as a query of their own.
+        $.values,
       ),
     ),
 
@@ -729,7 +887,121 @@ module.exports = grammar({
       $.comment_statement,
       $.set_statement,
       $.reset_statement,
+      $.grant,
+      $.revoke,
+      $.declare_variable,
+      $.command,
+      alias($._show_command, $.command),
+      alias($._analyze_command, $.command),
+      // Not with the other CREATE statements: those can follow each other inside CREATE SCHEMA,
+      // and a query that CREATE can follow is a second copy of every query state.
+      $.create_streaming_table,
+      $.create_object,
     ),
+
+    // IntentumDiff patch: GRANT and REVOKE. A privilege and an object type are one or more
+    // words (`ALL PRIVILEGES`, `USE CATALOG`, `ALL TABLES IN SCHEMA`), read as names, in order.
+    grant: $ => seq(
+      $.keyword_grant,
+      $._privileges,
+      $.keyword_to,
+      comma_list($.grantee, true),
+      optional(seq($.keyword_with, alias($.keyword_grant, $.keyword_grant), $.keyword_option)),
+    ),
+
+    revoke: $ => seq(
+      $.keyword_revoke,
+      $._privileges,
+      $.keyword_from,
+      comma_list($.grantee, true),
+      optional($._drop_behavior),
+    ),
+
+    _privileges: $ => seq(
+      comma_list($.privilege, true),
+      optional(seq($.keyword_on, $.securable)),
+    ),
+
+    privilege: $ => seq(
+      repeat1($.identifier),
+      optional(alias($._column_list, $.list)),
+    ),
+
+    securable: $ => seq(
+      repeat1($.object_reference),
+      optional($.type_list),
+    ),
+
+    grantee: $ => repeat1($.object_reference),
+
+    type_list: $ => paren_list($._type),
+
+    // IntentumDiff patch: Databricks, Spark and Snowflake session variables.
+    declare_variable: $ => seq(
+      $.keyword_declare,
+      optional($._or_replace),
+      optional($.keyword_variable),
+      comma_list(field('name', $.identifier), true),
+      optional(field('type', $._type)),
+      optional(seq(choice($.keyword_default, '='), field('value', $._declared_value))),
+    ),
+
+    _variable_name: $ => field('name', alias($.keyword_variable, $.identifier)),
+
+    // Not any expression: each new place that takes one adds hundreds of states to the parser.
+    _declared_value: $ => choice(
+      $.literal,
+      $.parameter,
+      $.invocation,
+      $.cast,
+      $.subquery,
+      $.parenthesized_expression,
+      alias($._qualified_field, $.field),
+    ),
+
+    // IntentumDiff patch: a statement that only names an action and its arguments, such as
+    // USE CATALOG main or CALL refresh(1). Its words are read as identifiers, in order, so any
+    // change to them is a change to the statement.
+    command: $ => prec.right(seq(
+      field('name', choice($.keyword_command, $.keyword_cache)),
+      repeat($._command_item),
+    )),
+
+    // IntentumDiff patch: Postgres.
+    _analyze_command: $ => seq(
+      $.keyword_analyze,
+      optional($.keyword_verbose),
+      comma_list(seq($.object_reference, optional(alias($._column_list, $.list))), true),
+    ),
+
+    // IntentumDiff patch: SHOW GRANTS ON TABLE t and the like.
+    _show_command: $ => prec.right(seq(
+      $.keyword_show,
+      $._command_item,
+      repeat($._command_item),
+    )),
+
+    _command_item: $ => choice(
+      $.object_reference,
+      alias($._stage, $.object_reference),
+      $.list,
+      $.command_option,
+      alias($._option_literal, $.literal),
+      ',',
+    ),
+
+    command_option: $ => prec(1, seq(
+      field('name', $.object_reference),
+      choice('=', '=>'),
+      field('value', choice(
+        $.object_reference,
+        alias($._option_literal, $.literal),
+        $.list,
+      )),
+    )),
+
+
+
 
     _cte: $ => seq(
         $.keyword_with,
@@ -786,13 +1058,13 @@ module.exports = grammar({
       choice(
         $._show_create,
         $.keyword_all, // Postgres
-        $._show_tables // trino/presto
+        $._show_tables, // trino/presto
       ),
     ),
 
     _show_tables: $ => seq(
       $.keyword_tables,
-      optional(seq($.keyword_from, $._qualified_field)),
+      optional(seq(choice($.keyword_from, $.keyword_in), $._qualified_field)),
       optional(seq($.keyword_like, $._expression))
     ),
 
@@ -824,41 +1096,64 @@ module.exports = grammar({
       ),
       wrapped_in_parenthesis(
         alias(
-          choice($._dml_read, $._dml_write),
+          choice($._dml_read, $._dml_write, $.values),
           $.statement,
         ),
       ),
     ),
 
-    set_operation: $ => seq(
-      $._select_statement,
+    set_operation: $ => prec.right(seq(
+      $._set_operand,
       repeat1(
         seq(
           field(
             "operation",
             choice(
-              seq($.keyword_union, optional($.keyword_all)),
-              $.keyword_except,
-              $.keyword_intersect,
+              seq($.keyword_union, optional(choice($.keyword_all, $.keyword_distinct))),
+              seq($.keyword_except, optional(choice($.keyword_all, $.keyword_distinct))),
+              seq($.keyword_intersect, optional(choice($.keyword_all, $.keyword_distinct))),
+              seq($.keyword_minus, optional(choice($.keyword_all, $.keyword_distinct))),
             ),
           ),
-          $._select_statement,
+          $._set_operand,
         ),
       ),
+    )),
+
+    _set_operand: $ => choice(
+      $._select_statement,
+      // IntentumDiff patch: a nested set operation.
+      seq('(', $.set_operation, ')'),
     ),
 
-    _select_statement: $ => optional_parenthesis(
-      seq(
-        $.select,
-        optional(
-          seq(
-            $.keyword_into,
-            $.select_expression,
-          ),
-        ),
-        optional($.from),
-      ),
+    _select_statement: $ => choice(
+      prec(-1, $._plain_select),
+      // IntentumDiff patch: a query in parentheses can be sorted and limited from outside.
+      prec.right(seq(
+        '(',
+        $._plain_select,
+        ')',
+        optional($.order_by),
+        optional($._limit_clause),
+      )),
     ),
+
+    _plain_select: $ => prec.right(seq(
+      $.select,
+      optional(
+        seq(
+          $.keyword_into,
+          $.select_expression,
+        ),
+      ),
+      optional(choice($.from, $._select_tail)),
+    )),
+
+    // IntentumDiff patch: a query with no FROM can still sort and limit.
+    _select_tail: $ => prec.right(choice(
+      seq($.order_by, optional($._after_order)),
+      $._after_order,
+    )),
 
     comment_statement: $ => seq(
       $.keyword_comment,
@@ -881,7 +1176,11 @@ module.exports = grammar({
 
     function_argument: $ => seq(
       optional($._argmode),
-      optional($.identifier),
+      optional(choice(
+        $.identifier,
+        // IntentumDiff patch: a parameter of the name `map` or `struct`.
+        alias(choice($.keyword_map, $.keyword_struct), $.identifier),
+      )),
       $._type,
       optional(
         seq(
@@ -962,7 +1261,14 @@ module.exports = grammar({
           $._expression,
         ),
       ),
-      optional($._alias),
+      optional(choice(
+        $._alias,
+        // IntentumDiff patch: `SELECT 1 limit`. A clause word with nothing after it is a name.
+        field('alias', alias(
+          choice($.keyword_limit, $.keyword_offset, $.keyword_minus),
+          $.identifier,
+        )),
+      )),
     ),
 
     _truncate_statement: $ => seq(
@@ -970,6 +1276,9 @@ module.exports = grammar({
       optional($.keyword_table),
       optional($.keyword_only),
       comma_list($.object_reference),
+      // IntentumDiff patch: Postgres and Spark.
+      optional($.table_partition),
+      optional(seq(choice($.keyword_restart, $.keyword_continue), $.keyword_identity)),
       optional($._drop_behavior),
     ),
 
@@ -985,6 +1294,9 @@ module.exports = grammar({
         $.keyword_only,
       ),
       $.object_reference,
+      // IntentumDiff patch: an alias, and Postgres and Snowflake USING.
+      optional($._alias),
+      optional(seq($.keyword_using, comma_list($.relation, true))),
       optional($.where),
       optional($.order_by),
       optional($.limit),
@@ -1032,7 +1344,12 @@ module.exports = grammar({
       $.using_format,
       $.cluster_by,
       $.table_option,
+      $._column_comment,
+      seq($.keyword_options, paren_list($.table_property, true)),
+      $._copy_grants,
     ),
+
+    _copy_grants: $ => seq($.keyword_copy, $.keyword_grants),
 
     // IntentumDiff patch: Spark and Databricks table clauses.
     using_format: $ => seq($.keyword_using, field('format', $.identifier)),
@@ -1085,6 +1402,8 @@ module.exports = grammar({
             $._temporary,
             $.keyword_unlogged,
             $.keyword_external,
+            $.keyword_transient,
+            $.keyword_dynamic,
           )
         ),
         $.keyword_table,
@@ -1108,9 +1427,82 @@ module.exports = grammar({
               $.create_query,
             ),
           ),
+          // IntentumDiff patch: a table that takes its columns from its files or its options.
+          prec(-1, repeat1($._table_settings)),
+          seq($.table_clone, repeat($._clone_setting)),
+          seq($.keyword_like, $.object_reference, repeat($._table_settings)),
         ),
       ),
     ),
+
+    _clone_setting: $ => choice(
+      $.storage_location,
+      seq($.keyword_tblproperties, paren_list($.table_property, true)),
+      $._column_comment,
+      $._copy_grants,
+    ),
+
+    table_clone: $ => prec.right(seq(
+      optional(choice($.keyword_shallow, $.keyword_deep)),
+      $.keyword_clone,
+      $.object_reference,
+      optional(choice($.time_travel, alias($._point_in_time, $.time_travel))),
+    )),
+
+    // IntentumDiff patch: Databricks pipelines.
+    create_streaming_table: $ => prec.right(seq(
+      $.keyword_create,
+      optional(choice($._or_replace, $._or_refresh)),
+      $.keyword_streaming,
+      $.keyword_table,
+      optional($._if_not_exists),
+      $.object_reference,
+      optional(choice($.column_definitions, $.expectations)),
+      repeat($._table_settings),
+      optional(seq($.keyword_as, $.create_query)),
+    )),
+
+    _or_refresh: $ => seq($.keyword_or, $.keyword_refresh),
+
+    expectations: $ => paren_list($.expectation, true),
+
+    expectation: $ => seq(
+      $.keyword_constraint,
+      field('name', $.identifier),
+      $.keyword_expect,
+      wrapped_in_parenthesis($._expression),
+      optional(seq(
+        $.keyword_on,
+        $.keyword_violation,
+        choice(seq($.keyword_drop, $.keyword_row), seq($.keyword_fail, $.keyword_update)),
+      )),
+    ),
+
+    // IntentumDiff patch: any other object, such as a catalog, volume, stage, stream or task.
+    create_object: $ => prec.right(seq(
+      $.keyword_create,
+      optional($._or_replace),
+      repeat1($.object_reference),
+      optional(seq($._if_not_exists, $.object_reference)),
+      repeat(choice(
+        $.object_property,
+        $._column_comment,
+        seq($.keyword_on, optional($.keyword_table), $.object_reference),
+        $.keyword_with,
+      )),
+      optional(seq($.keyword_as, alias(choice($._dml_write, $._dml_read), $.statement))),
+    )),
+
+    object_property: $ => seq(
+      field('name', $.identifier),
+      '=',
+      field('value', choice(
+        alias($._option_literal, $.literal),
+        $.object_reference,
+        $.copy_option_list,
+      )),
+    ),
+
 
     reset_statement: $ => seq(
       $.keyword_reset,
@@ -1142,6 +1534,25 @@ module.exports = grammar({
     set_statement: $ => seq(
       $.keyword_set,
       choice(
+        // IntentumDiff patch: a session variable, or a setting with a long dotted name.
+        // A setting of the name `variable` is still a setting.
+        seq(
+          alias($._variable_name, $.object_reference),
+          '=',
+          choice($.literal, $.keyword_default, $.identifier, $.keyword_on, $.keyword_off),
+        ),
+        seq(
+          $.keyword_variable,
+          choice($.object_reference, alias($._column_list, $.list)),
+          '=',
+          choice($._declared_value, $.keyword_default),
+          repeat(seq(',', $.object_reference, '=', choice($._declared_value, $.keyword_default))),
+        ),
+        seq(
+          $.identifier, '.', $.identifier, '.', $.identifier, repeat1(seq('.', $.identifier)),
+          '=',
+          choice($.literal, $.identifier),
+        ),
         seq(
           optional(choice($.keyword_session, $.keyword_local)),
           choice(
@@ -1176,12 +1587,14 @@ module.exports = grammar({
       seq(
         $.keyword_create,
         optional($._or_replace),
+        optional($.keyword_secure),
         optional($._temporary),
         optional($.keyword_recursive),
         $.keyword_view,
         optional($._if_not_exists),
         $.object_reference,
-        optional(paren_list($.identifier)),
+        optional(paren_list(seq($.identifier, optional($._column_comment)))),
+        repeat($._view_setting),
         $.keyword_as,
         $.create_query,
         optional(
@@ -1199,14 +1612,24 @@ module.exports = grammar({
       ),
     ),
 
+    // IntentumDiff patch: Databricks, Spark and Snowflake.
+    _view_setting: $ => choice(
+      $._column_comment,
+      seq($.keyword_comment, '=', alias($._literal_string, $.literal)),
+      seq($.keyword_tblproperties, paren_list($.table_property, true)),
+      $._copy_grants,
+    ),
+
     create_materialized_view: $ => prec.right(
       seq(
         $.keyword_create,
-        optional($._or_replace),
+        optional(choice($._or_replace, $._or_refresh)),
         $.keyword_materialized,
         $.keyword_view,
         optional($._if_not_exists),
         $.object_reference,
+        optional(paren_list(seq($.identifier, optional($._column_comment)))),
+        repeat(choice($._view_setting, $.cluster_by, $.table_partition)),
         $.keyword_as,
         $.create_query,
         optional(
@@ -1233,45 +1656,68 @@ module.exports = grammar({
     create_function: $ => seq(
       $.keyword_create,
       optional($._or_replace),
-      $.keyword_function,
+      // IntentumDiff patch: a procedure has the same form, and may return nothing.
+      optional(choice($._temporary, $.keyword_secure)),
+      choice($.keyword_function, $.keyword_procedure),
+      optional($._if_not_exists),
       $.object_reference,
-      $.function_arguments,
-      $.keyword_returns,
-      choice(
-        $._type,
-        seq($.keyword_setof, $._type),
-        seq($.keyword_table, $.column_definitions),
-        $.keyword_trigger,
-      ),
-      repeat(
+      optional($.function_arguments),
+      optional(seq(
+        $.keyword_returns,
         choice(
-          $.function_language,
-          $.function_volatility,
-          $.function_leakproof,
-          $.function_security,
-          $.function_safety,
-          $.function_strictness,
-          $.function_cost,
-          $.function_rows,
-          $.function_support,
+          $._type,
+          seq($.keyword_setof, $._type),
+          seq($.keyword_table, $.column_definitions),
+          $.keyword_trigger,
         ),
+      )),
+      repeat(
+        $._function_setting,
       ),
       // ensure that there's only one function body -- other specifiers are less
       // variable but the body can have all manner of conflicting stuff
-      $.function_body,
-      repeat(
-        choice(
-          $.function_language,
-          $.function_volatility,
-          $.function_leakproof,
-          $.function_security,
-          $.function_safety,
-          $.function_strictness,
-          $.function_cost,
-          $.function_rows,
-          $.function_support,
+      choice(
+        // IntentumDiff patch: RETURN ends the statement. It took the `;` for itself, so the next
+        // statement in the file needed a second one.
+        alias($._function_return, $.function_body),
+        seq(
+          alias($.foreign_language, $.function_language),
+          repeat($._function_setting),
+          alias($._foreign_body, $.function_body),
+          repeat($._function_setting),
+        ),
+        seq(
+          $.function_body,
+          repeat(
+            $._function_setting,
+          ),
         ),
       ),
+    ),
+
+    // IntentumDiff patch: a body in another language is text, not SQL.
+    foreign_language: $ => seq(
+      $.keyword_language,
+      alias($.keyword_foreign_language, $.identifier),
+    ),
+
+    _foreign_body: $ => seq(
+      $.keyword_as,
+      alias($._literal_string, $.literal),
+    ),
+
+    _function_setting: $ => choice(
+      $.function_language,
+      $.function_volatility,
+      $.function_leakproof,
+      $.function_security,
+      $.function_safety,
+      $.function_strictness,
+      $.function_cost,
+      $.function_rows,
+      $.function_support,
+      $._column_comment,
+      $.object_property,
     ),
 
     _function_return: $ => seq(
@@ -1279,7 +1725,8 @@ module.exports = grammar({
       $._expression,
     ),
 
-    function_declaration: $ => seq(
+    // Before `declare_variable`, which has no `;` of its own.
+    function_declaration: $ => prec(1, seq(
       $.identifier,
       $._type,
       optional(
@@ -1294,7 +1741,7 @@ module.exports = grammar({
         ),
       ),
       ';',
-    ),
+    )),
 
     _function_body_statement: $ => choice(
       $.statement,
@@ -1302,9 +1749,11 @@ module.exports = grammar({
     ),
 
     function_body: $ => choice(
+      // IntentumDiff patch: a procedure with its body as SQL.
       seq(
-        $._function_return,
-        ';'
+        choice($.keyword_as, $.keyword_is),
+        repeat($.function_declaration),
+        $.block,
       ),
       seq(
         $.keyword_begin,
@@ -1368,6 +1817,8 @@ module.exports = grammar({
     ),
 
     function_volatility: $ => choice(
+      // IntentumDiff patch: Databricks, MySQL and BigQuery.
+      seq(optional($.keyword_not), $.keyword_deterministic),
       $.keyword_immutable,
       $.keyword_stable,
       $.keyword_volatile,
@@ -1496,6 +1947,9 @@ module.exports = grammar({
           optional($._if_not_exists),
           $.identifier,
           optional(seq($.keyword_authorization, $.identifier)),
+          // IntentumDiff patch: `s` in a catalog or database, and a comment.
+          optional(seq('.', $.identifier)),
+          optional($._column_comment),
         ),
         seq(
           $.keyword_authorization,
@@ -1773,6 +2227,7 @@ module.exports = grammar({
         $.alter_database,
         $.alter_role,
         $.alter_sequence,
+        $.alter_object,
       ),
     ),
 
@@ -1840,7 +2295,42 @@ module.exports = grammar({
       $.rename_column,
       $.set_schema,
       $.change_ownership,
+      // IntentumDiff patch: Databricks, Spark and Snowflake.
+      $.cluster_by,
+      $.add_columns,
+      $.change_partition,
+      $.set_properties,
     ),
+
+    add_columns: $ => seq(
+      $.keyword_add,
+      $.keyword_columns,
+      '(',
+      comma_list(seq($.column_definition, optional($.column_position)), true),
+      ')',
+    ),
+
+    change_partition: $ => seq(
+      choice(
+        seq($.keyword_add, optional($._if_not_exists)),
+        seq($.keyword_drop, optional($._if_exists)),
+      ),
+      $.keyword_partition,
+      paren_list($._key_value_pair, true),
+      optional($.storage_location),
+    ),
+
+    set_properties: $ => prec.right(choice(
+      seq($.keyword_set, $.keyword_tblproperties, paren_list($.table_property, true)),
+      seq(
+        $.keyword_unset,
+        $.keyword_tblproperties,
+        optional($._if_exists),
+        paren_list(alias($._literal_string, $.literal), true),
+      ),
+      seq($.keyword_set, $.object_property, repeat(seq(optional(','), $.object_property))),
+      seq($.keyword_unset, $.object_reference, repeat(seq(optional(','), $.object_reference))),
+    )),
 
     // TODO: optional `keyword_add` is necessary to allow for chained alter statements in t-sql
     // maybe needs refactoring
@@ -1929,6 +2419,8 @@ module.exports = grammar({
           $.keyword_drop,
           $.keyword_default,
         ),
+        // IntentumDiff patch: Databricks and Spark.
+        $._column_comment,
       ),
     ),
 
@@ -1968,6 +2460,8 @@ module.exports = grammar({
       ),
       optional($._if_exists),
       field('name', $.identifier),
+      // IntentumDiff patch: DROP COLUMN a, b.
+      repeat(seq(',', field('name', $.identifier))),
     ),
 
     rename_column: $ => seq(
@@ -1991,8 +2485,19 @@ module.exports = grammar({
         $.rename_column,
         $.set_schema,
         $.change_ownership,
+        // IntentumDiff patch: a new definition, or new properties.
+        seq($.keyword_as, $.create_query),
+        $.set_properties,
       ),
     ),
+
+    // IntentumDiff patch: any other object, such as a session, a warehouse or a task.
+    alter_object: $ => prec.right(seq(
+      $.keyword_alter,
+      repeat1($.object_reference),
+      optional(seq($._if_exists, repeat1($.object_reference))),
+      optional(choice($.set_properties, $.rename_object)),
+    )),
 
     alter_schema: $ => seq(
       $.keyword_alter,
@@ -2211,6 +2716,7 @@ module.exports = grammar({
         $.drop_sequence,
         $.drop_extension,
         $.drop_function,
+        $.drop_object,
       ),
     ),
 
@@ -2218,15 +2724,25 @@ module.exports = grammar({
       $.keyword_drop,
       $.keyword_table,
       optional($._if_exists),
-      $.object_reference,
+      comma_list($.object_reference, true),
       optional($._drop_behavior),
     ),
 
+    // IntentumDiff patch: any other object, such as a stage, a volume or a task.
+    drop_object: $ => prec.right(seq(
+      $.keyword_drop,
+      repeat1($.object_reference),
+      optional(seq($._if_exists, $.object_reference)),
+      optional($.type_list),
+      optional($._drop_behavior),
+    )),
+
     drop_view: $ => seq(
       $.keyword_drop,
+      optional($.keyword_materialized),
       $.keyword_view,
       optional($._if_exists),
-      $.object_reference,
+      comma_list($.object_reference, true),
       optional($._drop_behavior),
     ),
 
@@ -2302,6 +2818,7 @@ module.exports = grammar({
       $.keyword_function,
       optional($._if_exists),
       $.object_reference,
+      optional($.type_list),
       optional($._drop_behavior),
     ),
 
@@ -2434,6 +2951,7 @@ module.exports = grammar({
     ),
 
     // A Snowflake stage, such as @my_stage/path or @~/staged or @%table
+    _stage_path: _ => token(prec(1, /@([%~]|[A-Za-z0-9_.$"\-]+\/)[A-Za-z0-9_~%.\/$="\-]*/)),
     _stage: _ => token(prec(1, /@[A-Za-z0-9_~%.\/$="\-]+/)),
 
     copy_option: $ => prec.right(seq(
@@ -2480,8 +2998,17 @@ module.exports = grammar({
           $.keyword_overwrite, // Spark SQL
         ),
       ),
-      $.object_reference,
+      choice(
+        seq(optional($.keyword_table), $.object_reference), // IntentumDiff patch: Spark SQL
+        // A table of the name `table`.
+        alias($._table_name, $.object_reference),
+      ),
       optional($.table_partition), // Spark SQL
+      // IntentumDiff patch: Delta Lake.
+      optional(seq(
+        $.keyword_replace,
+        choice($.where, seq($.keyword_using, alias($._column_list, $.list))),
+      )),
       optional(
         seq(
           $.keyword_as,
@@ -2501,9 +3028,16 @@ module.exports = grammar({
       ),
     ),
 
+    _table_name: $ => field('name', alias($.keyword_table, $.identifier)),
+
     _on_conflict: $ => seq(
       $.keyword_on,
       $.keyword_conflict,
+      // IntentumDiff patch: what conflicts, in Postgres, SQLite and DuckDB.
+      optional(choice(
+        $.list,
+        seq($.keyword_on, $.keyword_constraint, $.identifier),
+      )),
       seq(
         $.keyword_do,
         choice(
@@ -2530,7 +3064,8 @@ module.exports = grammar({
       repeat(seq(',', $.assignment)),
     ),
 
-    _insert_values: $ => seq(
+    // Before `values`, which is a query of its own elsewhere.
+    _insert_values: $ => prec.right(1, seq(
       optional(alias($._column_list, $.list)),
       choice(
         seq(
@@ -2539,12 +3074,13 @@ module.exports = grammar({
         ),
         $._dml_read,
       ),
-    ),
+    )),
 
     _set_values: $ => seq(
       $.keyword_set,
       comma_list($.assignment, true),
     ),
+
 
     _column_list: $ => paren_list(alias($._column, $.column), true),
     _column: $ => choice(
@@ -2559,6 +3095,7 @@ module.exports = grammar({
 
     _merge_statement: $=> seq(
       $.keyword_merge,
+      optional(seq($.keyword_with, $.keyword_schema, $.keyword_evolution)),
       $.keyword_into,
       $.object_reference,
       optional($._alias),
@@ -2577,6 +3114,8 @@ module.exports = grammar({
       $.keyword_when,
       optional($.keyword_not),
       $.keyword_matched,
+      // IntentumDiff patch: Databricks, Spark, BigQuery and Postgres.
+      optional(seq($.keyword_by, choice($.keyword_source, $.keyword_target))),
       optional(
         seq(
           $.keyword_and,
@@ -2588,12 +3127,13 @@ module.exports = grammar({
         $.keyword_delete,
         seq(
           $.keyword_update,
-          $._set_values,
+          choice($._set_values, seq($.keyword_set, $.all_fields)),
         ),
         seq(
           $.keyword_insert,
-          $._insert_values
+          choice($._insert_values, $.all_fields),
         ),
+        seq($.keyword_do, $.keyword_nothing),
         optional($.where)
       )
     ),
@@ -2613,11 +3153,14 @@ module.exports = grammar({
         $.object_reference,
         optional($._partition_spec),
         $.keyword_compute,
+        optional($.identifier), // IntentumDiff patch: DELTA
         $.keyword_statistics,
         optional(
           seq(
             $.keyword_for,
-            $.keyword_columns
+            optional($.keyword_all),
+            $.keyword_columns,
+            optional(comma_list($.identifier, true)),
           )
         ),
         optional(
@@ -2697,6 +3240,11 @@ module.exports = grammar({
       optional(
         paren_list($.field)
       ),
+      // IntentumDiff patch: Delta Lake.
+      optional(seq(
+        $.keyword_retain, alias($._natural_number, $.literal), $.keyword_hours,
+      )),
+      optional(seq($.keyword_dry, $.keyword_run)),
     ),
 
     _vacuum_option: $ => choice(
@@ -2827,14 +3375,21 @@ module.exports = grammar({
       choice(
         paren_list($.identifier),// postgres & Impala (CTAS)
         $.column_definitions, // impala/hive external tables
-        paren_list($._key_value_pair, true), // Spark SQL
+        // IntentumDiff patch: a partition may have no value: PARTITION (a = '1', b)
+        seq('(', $._key_value_pair, repeat(seq(',', choice($._key_value_pair, $.identifier))), ')'), // Spark SQL
       )
     ),
+
+    // IntentumDiff patch: any value, not only text.
 
     _key_value_pair: $ => seq(
       field('key',$.identifier),
       '=',
-      field('value', alias($._literal_string, $.literal)),
+      field('value', choice(
+        alias($._option_literal, $.literal),
+        $.parameter,
+        $.invocation,
+      )),
     ),
 
     stored_as: $ => seq(
@@ -2900,7 +3455,7 @@ module.exports = grammar({
       seq(
         $.keyword_references,
         $.object_reference,
-        paren_list($.identifier, true),
+        optional(paren_list($.identifier, true)),
         repeat(
           seq(
             $.keyword_on,
@@ -2921,9 +3476,21 @@ module.exports = grammar({
       $._default_expression,
       $._primary_key,
       $.keyword_auto_increment,
+      // IntentumDiff patch: Snowflake and T-SQL.
+      seq(
+        choice($.keyword_autoincrement, $.keyword_identity),
+        optional(paren_list(alias($._integer, $.literal), true)),
+        optional(seq(
+          $.keyword_start, alias($._integer, $.literal),
+          optional(seq($.keyword_increment, alias($._integer, $.literal))),
+        )),
+      ),
+      $.identity_column,
       $.direction,
       $._column_comment,
+      seq($.keyword_collate, $.identifier),
       $._check_constraint,
+      seq($.keyword_constraint, field('constraint_name', $._constraint_name), $._check_constraint),
       seq(
         optional(seq($.keyword_generated, $.keyword_always)),
         $.keyword_as,
@@ -2936,22 +3503,33 @@ module.exports = grammar({
       $.keyword_unique
     )),
 
+    // IntentumDiff patch: GENERATED { ALWAYS | BY DEFAULT } AS IDENTITY [(options)].
+    identity_column: $ => prec.right(seq(
+      $.keyword_generated,
+      choice($.keyword_always, seq($.keyword_by, $.keyword_default)),
+      $.keyword_as,
+      $.keyword_identity,
+      optional(wrapped_in_parenthesis(repeat1(choice(
+        seq($.keyword_start, optional($.keyword_with), alias($._integer, $.literal)),
+        seq($.keyword_increment, optional($.keyword_by), alias($._integer, $.literal)),
+        seq(choice($.keyword_minvalue, $.keyword_maxvalue), alias($._integer, $.literal)),
+        seq(optional($.keyword_no), $.keyword_cycle),
+        ',',
+      )))),
+    )),
+
     _check_constraint: $ => seq(
-      optional(
-        seq(
-          $.keyword_constraint,
-          $.literal
-        )
-      ),
       $.keyword_check,
-      wrapped_in_parenthesis($.binary_expression)
+      wrapped_in_parenthesis($._expression)
     ),
 
     _default_expression: $ => seq(
       $.keyword_default,
       optional_parenthesis($._inner_default_expression),
     ),
-    _inner_default_expression: $ => choice(
+    // IntentumDiff patch: prec(1), as in _expression, so that `DEFAULT 0 NOT NULL` is not decided
+    // at NOT, which could also start `0 NOT IN (...)`.
+    _inner_default_expression: $ => prec(1, choice(
         $.literal,
         $.list,
         $.cast,
@@ -2961,7 +3539,7 @@ module.exports = grammar({
         $.invocation,
         $.keyword_current_timestamp,
         alias($.implicit_cast, $.cast),
-    ),
+    )),
 
     constraints: $ => seq(
       ',',
@@ -2978,14 +3556,21 @@ module.exports = grammar({
       $._check_constraint
     ),
 
+    // SQLite also takes the name in single quotes.
+    _constraint_name: $ => choice(
+      $.identifier,
+      alias($._single_quote_string, $.literal),
+    ),
+
     _constraint_literal: $ => seq(
       $.keyword_constraint,
-      field('name', $.identifier),
+      field('name', $._constraint_name),
       choice(
         seq(
           $._primary_key,
           $.ordered_columns,
         ),
+        $._key_constraint,
         seq(
           $._check_constraint
         )
@@ -3018,7 +3603,7 @@ module.exports = grammar({
         seq(
           $.keyword_references,
           $.object_reference,
-          paren_list($.identifier, true),
+          optional(paren_list($.identifier, true)),
           repeat(
             seq(
               $.keyword_on,
@@ -3067,7 +3652,12 @@ module.exports = grammar({
     ),
 
 
-    parameter: $ => /\?|(\$[0-9]+)/,
+    // IntentumDiff patch: also $name and :name. The colon is a token of its own, or `:b` in the
+    // path `a:b` would be read as a parameter.
+    parameter: $ => choice(
+      /\?|(\$[A-Za-z0-9_]+)/,
+      seq(':', $._identifier),
+    ),
 
     case: $ => seq(
       $.keyword_case,
@@ -3115,12 +3705,12 @@ module.exports = grammar({
 
     field: $ => field('name', $.identifier),
 
-    _qualified_field: $ => seq(
-      optional(
-        seq(
-          optional_parenthesis($.object_reference),
-          '.',
-        ),
+    _qualified_field: $ => choice(
+      seq(
+        optional_parenthesis($.object_reference),
+        '.',
+        // IntentumDiff patch: t.$1, a column of a staged file in Snowflake.
+        field('name', choice($.identifier, $.parameter)),
       ),
       field('name', $.identifier),
     ),
@@ -3131,21 +3721,83 @@ module.exports = grammar({
       $._type,
     ),
 
-    // Postgres syntax for intervals
-    interval: $ => seq(
-        $.keyword_interval,
-        $._literal_string,
+    // IntentumDiff patch: {'key': value} in Snowflake and DuckDB.
+    object_literal: $ => seq('{', optional($._object_items), '}'),
+    _object_items: $ => seq(
+      $._object_item,
+      repeat(seq(',', $._object_item)),
     ),
+    _object_item: $ => seq(
+      field('key', choice(alias($._literal_string, $.literal), $.identifier)),
+      ':',
+      field('value', $._expression),
+    ),
+
+    // IntentumDiff patch: for clauses that rarely hold more. Each new place that takes any
+    // _expression adds hundreds of states to the parser.
+    _simple_value: $ => choice(
+      $.literal,
+      $.parameter,
+      $.invocation,
+      $.parenthesized_expression,
+      alias($._qualified_field, $.field),
+    ),
+
+    // Postgres syntax for intervals
+    // IntentumDiff patch: the unit, and amounts that are not text. The amount is a named node,
+    // because unnamed tokens are not in the review tree.
+    interval: $ => prec.right(seq(
+      $.keyword_interval,
+      choice(
+        seq(alias($._literal_string, $.literal), optional($._interval_range)),
+        seq($._interval_amount, $._interval_range),
+      ),
+      repeat(seq(
+        choice(alias($._literal_string, $.literal), alias($._natural_number, $.literal)),
+        $.interval_unit,
+      )),
+    )),
+
+    _interval_amount: $ => choice(
+      alias($._integer, $.literal),
+      alias($._decimal_number, $.literal),
+      alias($._qualified_field, $.field),
+      $.parameter,
+      $.parenthesized_expression,
+    ),
+
+    _interval_range: $ => prec.right(seq(
+      $.interval_unit,
+      optional(seq($.keyword_to, $.interval_unit)),
+    )),
 
     cast: $ => seq(
       field('name', $.keyword_cast),
-      wrapped_in_parenthesis(
-        seq(
-          field('parameter', $._expression),
-          $.keyword_as,
-          $._type,
-        ),
-      ),
+      '(',
+      $._cast_body,
+      ')',
+    ),
+
+    _cast_body: $ => seq(
+      field('parameter', $._expression),
+      $.keyword_as,
+      $._type,
+      optional(choice(
+        seq($.keyword_collate, $.identifier),
+        seq($.keyword_format, $._simple_value), // BigQuery and Teradata
+      )),
+    ),
+
+
+    within_group: $ => seq(
+      $.keyword_within,
+      $.keyword_group,
+      wrapped_in_parenthesis($.order_by),
+    ),
+
+    _null_treatment: $ => seq(
+      choice($.keyword_ignore, $.keyword_respect),
+      $.keyword_nulls,
     ),
 
     filter_expression : $ => seq(
@@ -3153,46 +3805,55 @@ module.exports = grammar({
       wrapped_in_parenthesis($.where),
     ),
 
+    // IntentumDiff patch: what is between brackets is a rule of its own, here and in the rules
+    // below, with the closing bracket outside it. The parser then needs its states once, not
+    // once for each place that an expression can stand. The tree is the same.
+    _invocation_arguments: $ => choice(
+      // default invocation
+      comma_list(
+        seq(
+          optional($.keyword_distinct),
+          field(
+            'parameter',
+            $.term,
+          ),
+          optional($._null_treatment),
+          optional($.order_by)
+        ),
+        true,
+      ),
+      // https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_extract
+      seq(
+        field(
+          'unit',
+          // IntentumDiff patch: SUBSTRING('abc' FROM 2) and TRIM(BOTH 'x' FROM a).
+          choice($.object_reference, $.literal),
+        ),
+        $.keyword_from,
+        $.term,
+        // IntentumDiff patch: SUBSTRING(a FROM 2 FOR 1).
+        optional(seq($.keyword_for, field('length', $._simple_value))),
+      ),
+      // _aggregate_function, e.g. group_concat
+      seq(
+        optional($.keyword_distinct),
+        field('parameter', $.term),
+        optional($.order_by),
+        optional(seq(
+          choice($.keyword_separator, ','),
+          alias($._literal_string, $.literal)
+        )),
+        optional($.limit),
+      ),
+    ),
+
     invocation: $ => prec(1,
       seq(
         $.object_reference,
-        choice(
-          // default invocation
-          paren_list(
-            seq(
-              optional($.keyword_distinct),
-              field(
-                'parameter',
-                $.term,
-              ),
-              optional($.order_by)
-            )
-          ),
-          // https://dev.mysql.com/doc/refman/8.4/en/date-and-time-functions.html#function_extract
-          paren_list(
-            seq(
-              field(
-                'unit',
-                $.object_reference,
-              ),
-              $.keyword_from,
-              $.term
-            )
-          ),
-          // _aggregate_function, e.g. group_concat
-          wrapped_in_parenthesis(
-            seq(
-              optional($.keyword_distinct),
-              field('parameter', $.term),
-              optional($.order_by),
-              optional(seq(
-                choice($.keyword_separator, ','),
-                alias($._literal_string, $.literal)
-              )),
-              optional($.limit),
-            ),
-          ),
-        ),
+        '(',
+        optional($._invocation_arguments),
+        ')',
+        optional($.within_group),
         optional(
           $.filter_expression
         )
@@ -3219,6 +3880,7 @@ module.exports = grammar({
           seq(
               field("start",
                 choice(
+                  $.interval,
                   $.identifier,
                   $.binary_expression,
                   alias($._literal_string, $.literal),
@@ -3231,6 +3893,7 @@ module.exports = grammar({
           seq(
               field("end",
                 choice(
+                  $.interval,
                   $.identifier,
                   $.binary_expression,
                   alias($._literal_string, $.literal),
@@ -3280,17 +3943,29 @@ module.exports = grammar({
 
     window_clause: $ => seq(
         $.keyword_window,
+        $._window_definition,
+        repeat(seq(',', $._window_definition)),
+    ),
+
+    _window_definition: $ => seq(
         $.identifier,
         $.keyword_as,
         $.window_specification,
     ),
 
-    window_specification: $ => wrapped_in_parenthesis(
+    window_specification: $ => seq('(', optional($._window_body), ')'),
+
+    _window_body: $ => choice(
+      // IntentumDiff patch: a window built on a named one.
       seq(
+        field('base', $.identifier),
         optional($.partition_by),
         optional($.order_by),
         optional($.window_frame),
       ),
+      seq($.partition_by, optional($.order_by), optional($.window_frame)),
+      seq($.order_by, optional($.window_frame)),
+      $.window_frame,
     ),
 
     qualify: $ => seq(
@@ -3300,6 +3975,7 @@ module.exports = grammar({
 
     window_function: $ => seq(
         $.invocation,
+        optional($._null_treatment),
         $.keyword_over,
         choice(
             $.identifier,
@@ -3309,46 +3985,121 @@ module.exports = grammar({
 
     _alias: $ => seq(
       optional($.keyword_as),
-      field('alias', $.identifier),
+      field('alias', choice($.identifier, alias($._soft_word, $.identifier))),
     ),
 
-    from: $ => seq(
+    // IntentumDiff patch: words that open a clause only together with the word after them.
+    // On their own they are still ordinary aliases.
+    _soft_word: $ => choice(
+      $.keyword_at,
+      $.keyword_before,
+      $.keyword_escape,
+      $.keyword_like,
+    ),
+
+    from: $ => prec.right(seq(
       $.keyword_from,
       optional(
         $.keyword_only,
       ),
-      comma_list($.relation, true),
+      choice($.relation, alias($._lateral_relation, $.relation)),
       optional($.index_hint),
       repeat(
         choice(
           $.join,
+          $.lateral_view,
           $.cross_join,
           $.lateral_join,
           $.lateral_cross_join,
           $.pivot,
           $.unpivot,
+          // Further tables, also after a join: `FROM a JOIN b ON x, LATERAL FLATTEN(...)`.
+          seq(
+            ',',
+            choice($.relation, alias($._lateral_relation, $.relation)),
+            optional($.index_hint),
+          ),
         ),
       ),
-      optional($.where),
+      optional($._after_from),
+    )),
+
+    // The clauses after FROM, each rule starting where the one before it stops. As one list of
+    // optional clauses they are thousands of productions.
+    // Straight after a table, OFFSET is still a name (`FROM t offset`), so only LIMIT, FETCH and
+    // FOR can follow there.
+    _after_from: $ => choice(
+      seq($.where, optional($._after_where)),
+      seq(choice($.group_by, $._having), optional($._after_group)),
+      seq($.qualify, optional($.window_clause), optional($._after_window)),
+      seq($.window_clause, optional($.qualify), optional($._after_window)),
+      seq($.order_by, optional($._after_order)),
+      seq($.limit, optional($.fetch), optional($.row_locking)),
+      seq($.fetch, optional($.row_locking)),
+      $.row_locking,
+    ),
+    _after_where: $ => choice(
       // IntentumDiff patch: HAVING is also valid without GROUP BY. Without this the
       // keyword was lexed as a table alias and the predicate fell into error recovery.
-      optional(choice($.group_by, $._having)),
-      // IntentumDiff patch: QUALIFY filters on window functions, before or after WINDOW.
-      optional(choice(
-        seq($.qualify, optional($.window_clause)),
-        seq($.window_clause, optional($.qualify)),
-      )),
-      optional($.order_by),
-      optional($.limit),
+      seq(choice($.group_by, $._having), optional($._after_group)),
+      $._after_group,
     ),
+    _after_group: $ => choice(
+      // IntentumDiff patch: QUALIFY filters on window functions, before or after WINDOW.
+      seq($.qualify, optional($.window_clause), optional($._after_window)),
+      seq($.window_clause, optional($.qualify), optional($._after_window)),
+      $._after_window,
+    ),
+    _after_window: $ => choice(
+      seq($.order_by, optional($._after_order)),
+      $._after_order,
+    ),
+    _after_order: $ => choice(
+      seq($._limit_clause, optional($.row_locking)),
+      $.row_locking,
+    ),
+
+    // IntentumDiff patch: `FROM t, LATERAL FLATTEN(input => t.a) f`.
+    _lateral_relation: $ => prec.right(seq(
+      $.keyword_lateral,
+      choice($.invocation, $.subquery),
+      optional($._relation_alias),
+    )),
+
+    lateral_view: $ => prec.right(seq(
+      $.keyword_lateral,
+      $.keyword_view,
+      optional($.keyword_outer),
+      $.invocation,
+      optional(field('alias', $.identifier)),
+      optional(seq($.keyword_as, comma_list($.identifier, true))),
+    )),
+
+
+    row_locking: $ => prec.right(seq(
+      $.keyword_for,
+      choice($.keyword_update, $.keyword_share),
+      optional(seq($.keyword_of, comma_list($.object_reference, true))),
+      optional(choice($.keyword_nowait, seq($.keyword_skip, $.keyword_locked))),
+    )),
 
     relation: $ => prec.right(
       seq(
         choice(
           $.subquery,
           $.invocation,
-          seq($.object_reference, optional($.time_travel)),
+          seq($.object_reference, optional(choice(
+            $.time_travel,
+            alias($._point_in_time, $.time_travel),
+            // `FROM t FOR UPDATE`: here, because FOR can also start `FOR VERSION AS OF`.
+            $.row_locking,
+          ))),
           wrapped_in_parenthesis($.values),
+          $.values,
+          // IntentumDiff patch: a file on a Snowflake stage. Without a path, `@name` is a table.
+          seq(alias($._stage_path, $.object_reference), optional($.list)),
+          // A table of the name `values`.
+          alias($._values_name, $.object_reference),
         ),
         optional($._relation_alias),
         // IntentumDiff patch: these can follow a table and be named themselves.
@@ -3360,6 +4111,8 @@ module.exports = grammar({
         ),
       ),
     ),
+
+    _values_name: $ => field('name', alias($.keyword_values, $.identifier)),
 
     _relation_alias: $ => prec.right(
       choice(
@@ -3380,6 +4133,8 @@ module.exports = grammar({
       $.keyword_pivot,
       $.keyword_unpivot,
       $.keyword_tablesample,
+      $.keyword_minus,
+      $.keyword_sample,
     ),
 
     time_travel: $ => seq(
@@ -3399,50 +4154,62 @@ module.exports = grammar({
       )),
     ),
 
-    tablesample: $ => seq(
-      $.keyword_tablesample,
-      optional(field('method', $.identifier)),
-      wrapped_in_parenthesis(
-        choice(
-          seq($._expression, optional(choice($.keyword_percent, $.keyword_rows))),
-          seq(
-            $.keyword_bucket,
-            $.literal,
-            $.keyword_out,
-            $.keyword_of,
-            $.literal,
-            optional(seq($.keyword_on, $._expression)),
-          ),
-        ),
-      ),
-      optional(seq($.keyword_repeatable, wrapped_in_parenthesis($.literal))),
+    // IntentumDiff patch: Snowflake `AT (OFFSET => -60)` and `BEFORE (STATEMENT => 'id')`.
+    _point_in_time: $ => seq(
+      choice($.keyword_at, $.keyword_before),
+      '(',
+      field('value', choice($.binary_expression, alias($.implicit_cast, $.cast))),
+      ')',
     ),
 
-    pivot: $ => seq(
-      $.keyword_pivot,
-      wrapped_in_parenthesis(
-        seq(
-          comma_list($.term, true),
-          $.keyword_for,
-          field('column', $._pivot_column),
-          $.keyword_in,
-          field('values', choice(alias($._term_list, $.list), $.subquery)),
-        ),
+    tablesample: $ => seq(
+      choice($.keyword_tablesample, $.keyword_sample),
+      optional(field('method', $.identifier)),
+      '(',
+      $._sample_size,
+      ')',
+      optional(seq(
+        choice($.keyword_repeatable, $.keyword_seed),
+        wrapped_in_parenthesis($.literal),
+      )),
+    ),
+
+    _sample_size: $ => choice(
+      seq($._expression, optional(choice($.keyword_percent, $.keyword_rows))),
+      seq(
+        $.keyword_bucket,
+        $.literal,
+        $.keyword_out,
+        $.keyword_of,
+        $.literal,
+        optional(seq($.keyword_on, $._expression)),
       ),
+    ),
+
+    pivot: $ => seq($.keyword_pivot, '(', $._pivot_body, ')'),
+
+    _pivot_body: $ => seq(
+      comma_list($.term, true),
+      $.keyword_for,
+      field('column', $._pivot_column),
+      $.keyword_in,
+      field('values', choice(alias($._term_list, $.list), $.subquery)),
     ),
 
     unpivot: $ => seq(
       $.keyword_unpivot,
       optional(seq(choice($.keyword_include, $.keyword_exclude), $.keyword_nulls)),
-      wrapped_in_parenthesis(
-        seq(
-          field('value', $._pivot_column),
-          $.keyword_for,
-          field('name', alias($._qualified_field, $.field)),
-          $.keyword_in,
-          field('columns', alias($._term_list, $.list)),
-        ),
-      ),
+      '(',
+      $._unpivot_body,
+      ')',
+    ),
+
+    _unpivot_body: $ => seq(
+      field('value', $._pivot_column),
+      $.keyword_for,
+      field('name', alias($._qualified_field, $.field)),
+      $.keyword_in,
+      field('columns', alias($._term_list, $.list)),
     ),
 
     _pivot_column: $ => choice(
@@ -3506,7 +4273,7 @@ module.exports = grammar({
       comma_list($.term, true),
     ),
 
-    values: $ => seq(
+    values: $ => prec.right(seq(
       $.keyword_values,
       $.list,
       optional(
@@ -3517,7 +4284,7 @@ module.exports = grammar({
           ),
         ),
       ),
-    ),
+    )),
 
     index_hint: $ => seq(
       choice(
@@ -3533,12 +4300,25 @@ module.exports = grammar({
         ),
       ),
       wrapped_in_parenthesis(
-        field('index_name', $.identifier),
+        comma_list(field('index_name', $.identifier), true),
       ),
     ),
 
-    join: $ => seq(
-      optional($.keyword_natural),
+    join: $ => choice(
+      $._qualified_join,
+      // IntentumDiff patch: a natural join has no condition.
+      seq(
+        $.keyword_natural,
+        optional(choice(
+          seq(choice($.keyword_left, $.keyword_right, $.keyword_full), optional($.keyword_outer)),
+          $.keyword_inner,
+        )),
+        $.keyword_join,
+        $.relation,
+      ),
+    ),
+
+    _qualified_join: $ => seq(
       optional(
         choice(
           $.keyword_left,
@@ -3548,6 +4328,11 @@ module.exports = grammar({
           seq($.keyword_right, $.keyword_outer),
           $.keyword_inner,
           $.keyword_full,
+          // IntentumDiff patch: Spark and Databricks.
+          seq(
+            choice($.keyword_left, $.keyword_right),
+            choice($.keyword_semi, $.keyword_anti),
+          ),
         ),
       ),
       $.keyword_join,
@@ -3643,11 +4428,25 @@ module.exports = grammar({
       field("predicate", $._expression),
     ),
 
-    group_by: $ => seq(
+    group_by: $ => prec.right(seq(
       $.keyword_group,
       $.keyword_by,
-      comma_list($._expression, true),
+      choice(
+        seq(
+          comma_list(choice($._expression, $.grouping_sets), true),
+          // IntentumDiff patch: MySQL, Hive and T-SQL.
+          optional(seq($.keyword_with, choice($.keyword_rollup, $.keyword_cube))),
+        ),
+        // IntentumDiff patch: Databricks, Snowflake and DuckDB.
+        $.keyword_all,
+      ),
       optional($._having),
+    )),
+
+    grouping_sets: $ => seq(
+      $.keyword_grouping,
+      $.keyword_sets,
+      paren_list($._expression, true),
     ),
 
     _having: $ => seq(
@@ -3670,7 +4469,7 @@ module.exports = grammar({
               $.direction,
               seq(
                 $.keyword_using,
-                choice('<', '>', '<=', '>='),
+                choice('<', '>', $._comparison),
               ),
             ),
             optional($._nulls_order),
@@ -3686,15 +4485,37 @@ module.exports = grammar({
       choice($.keyword_first, $.keyword_last),
     ),
 
-    limit: $ => seq(
-      $.keyword_limit,
+    _limit_clause: $ => prec.right(choice(
+      seq($.limit, optional($.fetch)),
+      seq($.offset, optional(choice($.limit, $.fetch))),
+      $.fetch,
+    )),
+
+    _row_count: $ => choice(
       $.literal,
-      optional($.offset),
+      $.parameter,
+      $.parenthesized_expression,
+      alias($._tsql_parameter, $.identifier),
     ),
 
-    offset: $ => seq(
+    limit: $ => prec.right(seq(
+      $.keyword_limit,
+      choice($._row_count, $.keyword_all),
+      optional($.offset),
+    )),
+
+    offset: $ => prec.right(seq(
       $.keyword_offset,
-      $.literal,
+      $._row_count,
+      optional(choice($.keyword_row, $.keyword_rows)),
+    )),
+
+    fetch: $ => seq(
+      $.keyword_fetch,
+      choice($.keyword_first, $.keyword_next),
+      optional(seq($._row_count, optional($.keyword_percent))),
+      choice($.keyword_row, $.keyword_rows),
+      choice($.keyword_only, seq($.keyword_with, $.keyword_ties)),
     ),
 
     returning: $ => seq(
@@ -3723,6 +4544,8 @@ module.exports = grammar({
         $.path_access,
         $.unary_expression,
         $.array,
+        $.object_literal,
+        $.field_access,
         $.interval,
         $.between_expression,
         $.parenthesized_expression,
@@ -3750,12 +4573,23 @@ module.exports = grammar({
       ),
     ),
 
+    // IntentumDiff patch: a field of a value, such as items[0].price or f(x).name
+    field_access: $ => prec.left('binary_is', seq(
+      field('expression', choice(
+        $.subscript,
+        $.invocation,
+        $.field_access,
+      )),
+      '.',
+      field('name', $.identifier),
+    )),
+
     // IntentumDiff patch: a path into semi-structured data, such as raw:store.items[0].price
     path_access: $ => prec.right(seq(
-      field('expression', alias($._qualified_field, $.field)),
+      field('expression', choice(alias($._qualified_field, $.field), $.parameter, $.invocation)),
       ':',
       $._path_key,
-      repeat(choice(seq('.', $.identifier), $._path_index)),
+      repeat(choice(seq(choice('.', ':'), $.identifier), $._path_index)),
     )),
     _path_key: $ => choice($.identifier, $._path_index),
     // Named, because unnamed tokens are not in the review tree: raw:a[*] is not raw:a.
@@ -3804,6 +4638,13 @@ module.exports = grammar({
         '-|-',
         '||',
         '^@',
+        // IntentumDiff patch: overlap, null-safe equality, and LIKE as an operator.
+        '&&',
+        '<=>',
+        '~~',
+        '~~*',
+        '!~~',
+        '!~~*',
       ),
     ),
 
@@ -3812,22 +4653,23 @@ module.exports = grammar({
         ['+', 'binary_plus'],
         ['-', 'binary_plus'],
         ['*', 'binary_times'],
-        ['/', 'binary_times'],
-        ['%', 'binary_times'],
+        [$._division, 'binary_times'],
         ['^', 'binary_exp'],
         ['=', 'binary_relation'],
         ['<', 'binary_relation'],
-        ['<=', 'binary_relation'],
-        ['!=', 'binary_relation'],
-        ['>=', 'binary_relation'],
+        [$._comparison, 'binary_relation'],
         ['>', 'binary_relation'],
-        ['<>', 'binary_relation'],
         [$.op_other, 'binary_other'],
         [$.keyword_is, 'binary_is'],
         [$.is_not, 'binary_is'],
         [$.keyword_like, 'pattern_matching'],
         [$.not_like, 'pattern_matching'],
+        // IntentumDiff patch: `a LIKE b ESCAPE c`, and the arguments f(name => value) and
+        // f(name := value). As operators they need no new place for an _expression.
+        [$.keyword_escape, 'pattern_matching'],
+        [$._argument_arrow, 'argument'],
         [$.similar_to, 'pattern_matching'],
+        [$.at_time_zone, 'binary_is'],
         [$.not_similar_to, 'pattern_matching'],
         // binary_is precedence disambiguates `(is not distinct from)` from an
         // `is (not distinct from)` with a unary `not`
@@ -3862,6 +4704,10 @@ module.exports = grammar({
       ),
     ),
 
+    _comparison: _ => token(choice('<=', '>=', '!=', '<>')),
+    _division: _ => token(choice('/', '%')),
+    _argument_arrow: _ => token(choice('=>', ':=')),
+
     op_unary_other: $ => token(
       choice(
         '|/',
@@ -3885,6 +4731,9 @@ module.exports = grammar({
         [$.keyword_some, 'unary_not'],
         [$.keyword_all, 'unary_not'],
         [$.op_unary_other, 'unary_other'],
+        // IntentumDiff patch: -a. Named, because unnamed tokens are not in the review tree.
+        [alias('-', $.op_unary_other), 'unary_not'],
+        [alias('+', $.op_unary_other), 'unary_not'],
       ].map(([operator, precedence]) =>
         prec.left(precedence, seq(
           field('operator', operator),
@@ -3917,15 +4766,18 @@ module.exports = grammar({
       $._dml_read
     ),
 
-    list: $ => paren_list($._expression),
+    // IntentumDiff patch: DEFAULT, for VALUES (DEFAULT, 1).
+    list: $ => paren_list(choice($._expression, $.keyword_default)),
+    _expression_list: $ => comma_list($._expression, true),
 
     literal: $ => prec(2,
       choice(
         $._integer,
         $._decimal_number,
         $._literal_string,
-        $._bit_string,
-        $._string_casting,
+        seq(/[bBxX]'([^']|'')*'/, repeat(/'([^']|'')*'/)),
+        // The identifier should be followed by a string (no parenthesis allowed)
+        seq($.identifier, $._single_quote_string),
         $.keyword_true,
         $.keyword_false,
         $.keyword_null,
@@ -3948,19 +4800,13 @@ module.exports = grammar({
       ),
     ),
     _natural_number: _ => /\d+/,
-    _integer: $ => seq(
-      optional(choice("-", "+")),
-      /(0[xX][0-9A-Fa-f]+(_[0-9A-Fa-f]+)*)|(0[oO][0-7]+(_[0-7]+)*)|(0[bB][01]+(_[01]+)*)|(\d+(_\d+)*(e[+-]?\d+(_\d+)*)?)/
+    // A sign directly before digits is part of the number, not a unary operator.
+    _integer: $ => signed_number(
+      /(0[xX][0-9A-Fa-f]+(_[0-9A-Fa-f]+)*)|(0[oO][0-7]+(_[0-7]+)*)|(0[bB][01]+(_[01]+)*)|(\d+(_\d+)*([eE][+-]?\d+(_\d+)*)?)/
     ),
-    _decimal_number: $ => seq(
-      optional(
-        choice("-", "+")),
-      /((\d+(_\d+)*)?[.]\d+(_\d+)*(e[+-]?\d+(_\d+)*)?)|(\d+(_\d+)*[.](e[+-]?\d+(_\d+)*)?)/
+    _decimal_number: $ => signed_number(
+      /((\d+(_\d+)*)?[.]\d+(_\d+)*([eE][+-]?\d+(_\d+)*)?)|(\d+(_\d+)*[.]([eE][+-]?\d+(_\d+)*)?)/
     ),
-    _bit_string: $ => seq(/[bBxX]'([^']|'')*'/, repeat(/'([^']|'')*'/)),
-    // The identifier should be followed by a string (no parenthesis allowed)
-    _string_casting: $ => seq($.identifier, $._single_quote_string),
-
     bang: _ => '!',
 
     identifier: $ => choice(
@@ -3989,6 +4835,13 @@ function unsigned_type($, type) {
   )
 }
 
+function signed_number(digits) {
+  return choice(
+    digits,
+    prec(3, seq(choice("-", "+"), digits)),
+  );
+}
+
 function optional_parenthesis(node) {
   return prec.right(
     choice(
@@ -4009,17 +4862,7 @@ function parametric_type($, type, params = ['size']) {
   return prec.right(1,
     choice(
       type,
-      seq(
-        type,
-        wrapped_in_parenthesis(
-          seq(
-            // first parameter is guaranteed, shift it out of the array
-            field(params.shift(), alias($._natural_number, $.literal)),
-            // then, fill in the ", next" until done
-            ...params.map(p => seq(',', field(p, alias($._natural_number, $.literal)))),
-          ),
-        ),
-      ),
+      seq(type, '(', $['_' + params.join('_')], ')'),
     ),
   )
 }
