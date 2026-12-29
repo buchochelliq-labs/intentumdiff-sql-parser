@@ -12,3 +12,10 @@ language_short_name = SQL
 monaco_language = sql
 default_filename = code.sql
 language_file_extensions = .sql, .ddl, .dml
+
+[language.dbt-sql]
+language_name = dbt SQL
+language_short_name = dbt
+monaco_language = sql
+default_filename = model.sql
+language_file_extensions = .sql

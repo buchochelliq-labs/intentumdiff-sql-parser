@@ -8,6 +8,20 @@ The **sql parser plugin** for IntentumDiff — a Wasm component (WASI p2, Compon
 implementing the `intentdiff:plugin` parser interface: it emits a deterministic
 `SemanticNode` tree for sql sources.
 
+## dbt models
+
+The component reads two languages. `sql` uses the tree-sitter grammar. `dbt-sql` is for `.sql` files
+with Jinja in them, and has a reader of its own in `src/dbt/`:
+
+| File | What it does |
+|---|---|
+| `jinja.rs` | finds the tags, how they nest and what can follow what, and parses their expressions |
+| `lexer.rs` | reads the SQL between the tags as tokens, with strings and comments that go on across a tag |
+| `build.rs` | gives the tokens a shape: blocks, brackets, clauses, list items |
+| `node.rs` | writes the tree. Each hash covers every token of its node |
+
+It does not check the SQL, and it never drops a token. A tag that does not close is an error.
+
 ## Build
 
 ```bash
