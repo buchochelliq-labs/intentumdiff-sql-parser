@@ -3490,7 +3490,7 @@ module.exports = grammar({
       $._column_comment,
       seq($.keyword_collate, $.identifier),
       $._check_constraint,
-      seq($.keyword_constraint, field('constraint_name', $.identifier), $._check_constraint),
+      seq($.keyword_constraint, field('constraint_name', $._constraint_name), $._check_constraint),
       seq(
         optional(seq($.keyword_generated, $.keyword_always)),
         $.keyword_as,
@@ -3556,9 +3556,15 @@ module.exports = grammar({
       $._check_constraint
     ),
 
+    // SQLite also takes the name in single quotes.
+    _constraint_name: $ => choice(
+      $.identifier,
+      alias($._single_quote_string, $.literal),
+    ),
+
     _constraint_literal: $ => seq(
       $.keyword_constraint,
-      field('name', $.identifier),
+      field('name', $._constraint_name),
       choice(
         seq(
           $._primary_key,

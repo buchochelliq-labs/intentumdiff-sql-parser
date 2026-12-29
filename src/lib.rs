@@ -100,7 +100,8 @@ fn node_to_cst(node: tree_sitter::Node<'_>, source: &[u8]) -> CstNode {
             .collect()
     };
 
-    let text = if children.is_empty() {
+    // A named parameter keeps its text beside its name: `:id` and `$id` are two bindings.
+    let text = if children.is_empty() || node.kind() == "parameter" {
         // Semantic hashes must include the complete leaf, including long literal tails.
         Some(node.utf8_text(source).unwrap_or("").to_owned())
     } else if node.is_error() {
@@ -916,6 +917,7 @@ mod tests {
             "CREATE FUNCTION f(map INT, struct INT) RETURNS INT RETURN map + struct;",
             "SELECT share, skip, next, target, source, clone, run, grant FROM t;",
             "CREATE TABLE t (id char(36) DEFAULT (uuid()));",
+            "CREATE TABLE t (a INT CONSTRAINT 'x' CHECK (a > 0), CONSTRAINT 'y' CHECK (a < 9));",
         ] {
             parse_cst(source);
         }
@@ -954,8 +956,10 @@ mod tests {
             assert_eq!(child.and_then(|c| c.text.as_deref()), name, "{source}");
             assert_eq!(child.map_or(0, |c| c.start_col), column, "{source}");
         }
-        let numbers = |source: &str| semantic_tree(source)["structural_hash"].clone();
-        assert_ne!(numbers("SELECT $1;"), numbers("SELECT $2;"));
+        let hash = |source: &str| semantic_tree(source)["structural_hash"].clone();
+        assert_ne!(hash("SELECT $1;"), hash("SELECT $2;"));
+        // Two bindings against one.
+        assert_ne!(hash("SELECT :id, $id;"), hash("SELECT :id, :id;"));
     }
 
     #[test]

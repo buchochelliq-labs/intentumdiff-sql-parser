@@ -20465,7 +20465,7 @@
                 "name": "constraint_name",
                 "content": {
                   "type": "SYMBOL",
-                  "name": "identifier"
+                  "name": "_constraint_name"
                 }
               },
               {
@@ -20877,6 +20877,24 @@
         }
       ]
     },
+    "_constraint_name": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "identifier"
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_single_quote_string"
+          },
+          "named": true,
+          "value": "literal"
+        }
+      ]
+    },
     "_constraint_literal": {
       "type": "SEQ",
       "members": [
@@ -20889,7 +20907,7 @@
           "name": "name",
           "content": {
             "type": "SYMBOL",
-            "name": "identifier"
+            "name": "_constraint_name"
           }
         },
         {

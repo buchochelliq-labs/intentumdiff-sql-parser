@@ -3898,6 +3898,10 @@
           {
             "type": "identifier",
             "named": true
+          },
+          {
+            "type": "literal",
+            "named": true
           }
         ]
       },
@@ -4679,6 +4683,10 @@
         "types": [
           {
             "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "literal",
             "named": true
           }
         ]
