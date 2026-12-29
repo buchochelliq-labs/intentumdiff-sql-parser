@@ -66,7 +66,12 @@ fn has_tag(source: &str, escapes: bool) -> bool {
                 end.map_or(rest.len(), |(end, _)| end + 1)
             }
             '\'' | '"' | '`' => skip(1, &first.to_string()),
-            '$' if rest.starts_with("$$") => skip(2, "$$"),
+            '$' if !source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$') => {
+                // `$$` or `$name$`, but not the parameter `$1`
+                let name = rest[1..].find(|c: char| !(c.is_alphanumeric() || c == '_')).map_or(rest.len(), |end| end + 1);
+                let is_quote = rest[name..].starts_with('$') && !rest[1..].starts_with(|c: char| c.is_ascii_digit());
+                if is_quote { skip(name + 1, &rest[..=name]) } else { 1 }
+            }
             _ => first.len_utf8(),
         };
     }

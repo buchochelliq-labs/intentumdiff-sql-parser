@@ -23,9 +23,6 @@ const STANDARD_FUNCTIONS: &[&str] = &[
     "SUM", "TRIM", "UPPER",
 ];
 
-/// Labels made of several words are cut here. The hash has the words themselves.
-const MAX_LABEL_CHARS: usize = 60;
-
 enum Item {
     Tok(usize),
     /// Brackets with what is in them.
@@ -63,29 +60,6 @@ pub struct Builder<'a> {
     pub pieces: &'a [Piece],
     pub nesting: &'a Nesting,
     pub lexed: &'a Lexed,
-}
-
-fn flat(nodes: &[Node]) -> String {
-    fn words(nodes: &[Node], out: &mut String) {
-        for node in nodes {
-            if out.chars().count() > MAX_LABEL_CHARS {
-                return;
-            }
-            if !node.label.is_empty() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                out.push_str(&node.label);
-            }
-            words(&node.children, out);
-        }
-    }
-    let mut out = String::new();
-    words(nodes, &mut out);
-    if out.chars().count() > MAX_LABEL_CHARS {
-        out = out.chars().take(MAX_LABEL_CHARS).chain(['…']).collect();
-    }
-    out
 }
 
 impl<'a> Builder<'a> {
@@ -972,7 +946,7 @@ impl<'a> Builder<'a> {
             "for" => {
                 let at = place(rest, "in").unwrap_or(rest.len());
                 let (target, values) = (&rest[..at], rest.get(at + 1..).unwrap_or_default());
-                let label = flat(&target.iter().map(|tok| jinja::leaf(source, tok)).collect::<Vec<_>>());
+                let label = target.iter().map(text).collect::<Vec<_>>().join(" ");
                 ("jinja_for", label, wrap("jinja_values", jinja::expression(source, values)))
             }
             "set" => {

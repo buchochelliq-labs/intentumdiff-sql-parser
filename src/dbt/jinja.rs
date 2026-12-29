@@ -528,14 +528,13 @@ impl<'a> Parser<'a> {
                 return None;
             }
             self.at += 1;
-            let mut node = leaf(self.source, tok);
             // `'a' 'b'` is one string.
+            let mut parts = vec![leaf(self.source, tok)];
             while tok.kind == JKind::Str && toks.get(self.at).is_some_and(|next| next.kind == JKind::Str) {
-                let next = leaf(self.source, &toks[self.at]);
+                parts.push(leaf(self.source, &toks[self.at]));
                 self.at += 1;
-                node = Node::wrap("jinja_strings", vec![node, next]);
             }
-            return Some(node);
+            return if parts.len() == 1 { parts.pop() } else { Some(Node::wrap("jinja_strings", parts)) };
         }
         self.at += 1;
         let (kind, close) = match text {

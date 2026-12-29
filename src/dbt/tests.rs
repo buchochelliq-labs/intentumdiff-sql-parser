@@ -278,6 +278,18 @@ fn a_deep_tree_stays_readable_as_json() {
 }
 
 #[test]
+fn many_strings_side_by_side_are_one_flat_list() {
+    let strings = |last: &str| format!("{{{{ {}'{last}' }}}}", "'a' ".repeat(10_000));
+    assert_ne!(hash(&strings("b")), hash(&strings("c")));
+}
+
+#[test]
+fn a_long_loop_variable_counts_to_its_end() {
+    let source = |last: &str| format!("{{% for {}{last} in b %}}c{{% endfor %}}", "a".repeat(80));
+    assert_ne!(hash(&source("x")), hash(&source("y")));
+}
+
+#[test]
 fn positions_are_zero_based_and_ids_are_unique() {
     let source = "\nselect é, {{ ref('a') }}\n";
     let tree = tree(source);
@@ -304,11 +316,11 @@ fn positions_are_zero_based_and_ids_are_unique() {
 fn ordinary_sql_is_not_taken_for_a_model() {
     for sql in [
         "", "select a from b", "select '{{1,2},{3,4}}'::int[]", "select 1 -- {{ later }}\n", "/* {% if %} */ select 1", "select \"{{a}}\" from b",
-        "create function f() returns int as $$ {{ 1 }} $$", "select {'a': {'b': 1}}", "select E'it\\'s', '{{1}}'", "select '\\', '{{1}}'",
+        "create function f() returns int as $$ {{ 1 }} $$", "select $body${% example %} $$ {{ 1 }}$body$;", "select {'a': {'b': 1}}", "select E'it\\'s', '{{1}}'", "select '\\', '{{1}}'",
     ] {
         assert!(!is_template(sql), "{sql}");
     }
-    for model in [MODEL, "select * from {{ ref('a') }}", "{# note #} select 1", "-- depends_on: {{ ref('a') }}\nselect 1", "select 1 /* {{ source('a', 'b') }} */"] {
+    for model in [MODEL, "select * from {{ ref('a') }}", "{# note #} select 1", "select $1, a$b$c, {{ d }}, e$b$f", "-- depends_on: {{ ref('a') }}\nselect 1", "select 1 /* {{ source('a', 'b') }} */"] {
         assert!(is_template(model), "{model}");
     }
 }
