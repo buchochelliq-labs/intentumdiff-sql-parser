@@ -2,9 +2,13 @@
 //!
 //! Handles generic SQL (tree-sitter-sql grammar).
 //! Delegates all CST processing to the shared `sql-parser-lib` crate.
+//!
+//! SQL with Jinja in it (`dbt-sql`) has a reader of its own, in [`dbt`].
 
 use intentumdiff_plugin_sdk::cst::CstNode;
 use sql_parser_lib;
+
+mod dbt;
 
 wit_bindgen::generate!({
     path: "wit/plugin.wit",
@@ -168,9 +172,11 @@ impl Guest for SqlParser {
     fn grammar_id() -> String {
         "sql".to_string()
     }
-    fn detect_language(filename: String, _content: String) -> String {
+    fn detect_language(filename: String, content: String) -> String {
         let f = filename.to_lowercase();
-        if f.ends_with(".sql") || f.ends_with(".ddl") || f.ends_with(".dml") {
+        if f.ends_with(".sql") && dbt::is_template(&content) {
+            dbt::LANGUAGE.to_string()
+        } else if f.ends_with(".sql") || f.ends_with(".ddl") || f.ends_with(".dml") {
             "sql".to_string()
         } else {
             String::new()
@@ -179,13 +185,22 @@ impl Guest for SqlParser {
     fn preprocess_source(source: String) -> String {
         source
     }
-    fn example(_language: String) -> ExamplePair {
+    fn example(language: String) -> ExamplePair {
+        if language == dbt::LANGUAGE {
+            return ExamplePair {
+                old: "{{ config(materialized='table') }}\n\nselect order_id, amount\nfrom {{ ref('stg_orders') }}\n{% if is_incremental() %}\nwhere updated_at > (select max(updated_at) from {{ this }})\n{% endif %}\n".to_string(),
+                new: "{{ config(materialized='incremental') }}\n\nselect order_id, amount\nfrom {{ ref('stg_payments') }}\n{% if is_incremental() %}\nwhere updated_at >= (select max(updated_at) from {{ this }})\n{% endif %}\n".to_string(),
+            };
+        }
         ExamplePair {
             old: "SELECT id, name, email\nFROM users\nWHERE active = 1;\n".to_string(),
             new: "SELECT\n    u.id,\n    u.name,\n    u.email,\n    o.total AS order_total\nFROM users u\nLEFT JOIN orders o ON o.user_id = u.id\nWHERE u.active = 1\nORDER BY u.name;\n".to_string(),
         }
     }
-    fn process(input: String, _language: String, _filename: String) -> String {
+    fn process(input: String, language: String, _filename: String) -> String {
+        if language == dbt::LANGUAGE {
+            return dbt::process(&input);
+        }
         process_impl(&input)
     }
     fn trivia_node_types() -> Vec<String> {
@@ -195,7 +210,7 @@ impl Guest for SqlParser {
             .collect()
     }
     fn language_ids() -> Vec<String> {
-        vec!["sql".to_string()]
+        vec!["sql".to_string(), dbt::LANGUAGE.to_string()]
     }
     fn language_info() -> Vec<LanguageInfoRecord> {
         language_info_for(Self::language_ids())
@@ -216,7 +231,7 @@ mod tests {
     use super::*;
 
     fn compliance_process(source: &str) -> String {
-        SqlParser::process(source.to_string(), "sql".to_string(), String::new())
+        SqlParser::process(source.to_string(), SqlParser::detect_language("a.sql".to_string(), source.to_string()), String::new())
     }
 
     fn compliance_detect(filename: &str, content: &str) -> String {
@@ -229,14 +244,19 @@ mod tests {
         detect_cases: [
             ("example.sql", "", "sql"),
             ("example.ddl", "", "sql"),
+            ("model.sql", "select * from {{ ref('a') }}", "dbt-sql"),
+            ("macro.sql", "{% macro a() %}{% endmacro %}", "dbt-sql"),
+            ("array.sql", "select '{{1}}'::int[]", "sql"),
             ("example.dml", "", "sql"),
             ("notes.unrecognised-extension", "", ""),
         ],
         grammar_id: "sql",
-        language_ids: ["sql"],
+        language_ids: ["sql", "dbt-sql"],
         samples: [
             &SqlParser::example("sql".to_string()).old,
             &SqlParser::example("sql".to_string()).new,
+            &SqlParser::example("dbt-sql".to_string()).old,
+            &SqlParser::example("dbt-sql".to_string()).new,
         ],
         exported_grammar_id: SqlParser::grammar_id,
         exported_language_ids: SqlParser::language_ids,
