@@ -39,6 +39,30 @@ fn language_info_for(ids: Vec<String>) -> Vec<LanguageInfoRecord> {
 }
 struct SqlParser;
 
+/// The words of an ERROR node that none of its named children hold, or None if there are none.
+///
+/// Only named nodes reach the review tree, so a number or keyword that error recovery left
+/// unnamed was lost, and `ARRAY(ARRAY(0))` hashed the same as `ARRAY(ARRAY(1))`. As the node's
+/// own text it is part of the hash. Spacing is not: it is collapsed.
+fn unread_words(node: tree_sitter::Node<'_>, source: &[u8]) -> Option<String> {
+    let mut words = Vec::new();
+    let mut from = node.start_byte();
+    let children = (0..node.named_child_count()).filter_map(|i| node.named_child(i));
+    for (start, end) in children
+        .map(|child| (child.start_byte(), child.end_byte()))
+        .chain([(node.end_byte(), node.end_byte())])
+    {
+        let gap = source.get(from..start).unwrap_or_default();
+        words.extend(
+            String::from_utf8_lossy(gap)
+                .split_whitespace()
+                .map(str::to_owned),
+        );
+        from = end;
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 fn node_to_cst(node: tree_sitter::Node<'_>, source: &[u8]) -> CstNode {
     // A clause word used as a name (`FROM t pivot`) is an identifier holding a keyword. It is
     // a leaf like any other identifier, so that it keeps its own text as its label.
@@ -54,6 +78,8 @@ fn node_to_cst(node: tree_sitter::Node<'_>, source: &[u8]) -> CstNode {
     let text = if children.is_empty() {
         // Semantic hashes must include the complete leaf, including long literal tails.
         Some(node.utf8_text(source).unwrap_or("").to_owned())
+    } else if node.is_error() {
+        unread_words(node, source)
     } else {
         None
     };
@@ -497,6 +523,17 @@ mod tests {
         let plain = semantic_tree("SELECT raw:store.fruit.type FROM t;");
         let each = semantic_tree("SELECT raw:store.fruit[*].type FROM t;");
         assert_ne!(plain["structural_hash"], each["structural_hash"]);
+    }
+
+    #[test]
+    fn words_in_unread_sql_are_part_of_the_hash() {
+        // `((` never parses. What recovery keeps of `0` is an unnamed token.
+        let tree = |source: &str| semantic_tree(source)["structural_hash"].clone();
+        let old = "SELECT f((0 0 FROM x;";
+        assert_ne!(tree(old), tree("SELECT f((0 1 FROM x;"));
+        assert_ne!(tree("SELECT a FROM t WHERE ) 1 2;"), tree("SELECT a FROM t WHERE ) 1 3;"));
+        // Spacing is not a word.
+        assert_eq!(tree(old), tree("SELECT f((0   0 FROM x;"));
     }
 
     #[test]
