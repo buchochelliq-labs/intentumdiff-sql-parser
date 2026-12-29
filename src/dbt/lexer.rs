@@ -292,7 +292,10 @@ pub fn lex(source: &str, pieces: &[Piece], nesting: &Nesting, rules: Rules) -> O
                     tok.commented = commented;
                 }
                 lexer.after_tag |= commented;
+                lexer.spaced = piece.is_config(source);
                 code[at] = (!commented, !commented);
+                // A comment that goes on after a block goes on after a tag.
+                lexer.after_tag |= nesting.block_of[at].is_some();
                 let Some(block) = nesting.block_of[at].map(|block| &nesting.blocks[block]) else { continue };
                 if at == block.open {
                     let captured = block.captures();

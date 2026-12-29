@@ -210,6 +210,9 @@ fn jinja_in_a_comment_runs_and_the_words_around_it_do_not() {
     assert_eq!(hash("-- depends_on: {{ ref('a') }}\nselect 1"), hash("-- needs {{ ref('a') }}\nselect 1"));
     // What a tag writes can end the comment, so the words after it may be code.
     assert_ne!(hash("-- {{ a() }} b\nselect 1"), hash("-- {{ a() }} c\nselect 1"));
+    // Also after a whole macro, which has comments of its own.
+    let after = |word: &str| format!("-- a\n{{%- macro b() %}}\n-- c\nd\n{{% endmacro -%}}\n{word}");
+    assert_ne!(hash(&after("e")), hash(&after("f")));
     assert_ne!(hash("select /*+ BROADCAST(a) */ {{ b }}"), hash("select /*+ BROADCAST(c) */ {{ b }}"));
 }
 

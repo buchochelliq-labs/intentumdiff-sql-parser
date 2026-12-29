@@ -56,6 +56,11 @@ impl Piece {
             _ => "",
         }
     }
+
+    /// `{{ config(...) }}` writes nothing, so no word touches it.
+    pub fn is_config(&self, source: &str) -> bool {
+        self.kind == Kind::Expr && self.toks.first().is_some_and(|tok| &source[tok.start..tok.end] == "config")
+    }
 }
 
 fn word_length(rest: &str) -> usize {

@@ -872,6 +872,7 @@ impl<'a> Builder<'a> {
         let before = self.pieces[..at].iter().enumerate().rev()
             .find(|(_, piece)| piece.kind != Kind::Comment && !(piece.kind == Kind::Text && piece.text.0 == piece.text.1));
         match before {
+            Some((_, piece)) if piece.is_config(self.source) => {}
             Some((before, piece)) if piece.kind == Kind::Expr && self.lexed.code[before].1 => {
                 self.follow(at, None, "{{ }}", &mut found);
             }
@@ -904,19 +905,20 @@ impl<'a> Builder<'a> {
         while let Some((at, skipping)) = seen.get(next).copied() {
             next += 1;
             match self.pieces.get(at) {
-                None if at == self.nesting.unknown() && joins(from, None) => found.push(format!("{name}+")),
+                None if at == self.nesting.unknown() && joins(from, None) => found.push(format!("{}+", spelled(name))),
                 None => {}
                 Some(piece) if piece.kind == Kind::Expr => {
                     if self.lexed.code[at].0 && joins(from, None) {
-                        found.push(format!("{name}+{{{{ }}}}"));
+                        found.push(format!("{}+{{{{ }}}}", spelled(name)));
                     }
                 }
                 Some(piece) if piece.kind == Kind::Text && piece.text.0 < piece.text.1 => {
                     let text = &self.source[piece.text.0..piece.text.1];
                     let Some(first) = text.chars().next() else { continue };
-                    if self.lexed.code[at].0 && joins(from, Some(first)) {
+                    let is_comment = text.starts_with("--") || text.starts_with("/*");
+                    if self.lexed.code[at].0 && !is_comment && joins(from, Some(first)) {
                         let length = text.find(|c: char| !joins(Some(c), None)).unwrap_or(text.len());
-                        found.push(format!("{name}+{}", &text[..length.max(first.len_utf8())]));
+                        found.push(format!("{}+{}", spelled(name), spelled(&text[..length.max(first.len_utf8())])));
                     }
                 }
                 Some(_) => {
@@ -1018,6 +1020,12 @@ impl<'a> Builder<'a> {
         let node = Node::new(kind, label, tok.start, tok.end, children).owning(&head.to_string());
         if tok.commented { Node { own: format!("{} comment", node.own), ..node } } else { node }
     }
+}
+
+/// A keyword in capitals, and every other word as it is.
+fn spelled(word: &str) -> String {
+    let capitals = word.to_ascii_uppercase();
+    if KEYWORDS.contains(&capitals.as_str()) { capitals } else { word.to_owned() }
 }
 
 /// The number of tokens up to the bracket that closes the first one.
